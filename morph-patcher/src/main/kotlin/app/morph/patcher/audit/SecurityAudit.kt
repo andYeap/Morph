@@ -41,7 +41,7 @@ class SecurityAudit : SecurityAuditGate {
         }
         return if (report != null && findings.isEmpty()) {
             SecurityAuditVerdict.Approved(
-                SecurityAuditMetadata(status = "PASSED", targetPackage = candidate.targetPackage, report = report)
+                SecurityAuditMetadata(targetPackage = candidate.targetPackage, report = report)
             )
         } else {
             SecurityAuditVerdict.Rejected(findings.toList())

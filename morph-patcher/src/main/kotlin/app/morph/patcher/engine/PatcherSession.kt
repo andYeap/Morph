@@ -7,6 +7,7 @@ import app.morph.patcher.api.BytecodeEditor
 import app.morph.patcher.api.Fingerprint
 import app.morph.patcher.api.PatchExecutionContext
 import app.morph.patcher.api.ResourceEditor
+import app.morph.patcher.audit.AuditStatus
 import app.morph.patcher.audit.SecurityAudit
 import app.morph.patcher.audit.SecurityAuditReport
 import app.morph.patcher.apk.TargetApkInspector
@@ -52,8 +53,8 @@ data class PatchSessionResult(
     val resourcesModified: Boolean,
     val manifestModified: Boolean,
     val unsignedBundle: Boolean,
-    val auditStatus: String,
-    val auditReport: SecurityAuditReport?,
+    val auditStatus: AuditStatus,
+    val auditReport: SecurityAuditReport,
     val logs: List<String>,
     val repackSummary: RepackSummary,
     val sidecarAuditReportPath: Path?,

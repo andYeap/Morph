@@ -36,7 +36,7 @@ class MorphCli(
     private val keystoreVaultProvider: () -> DeviceKeystoreVault = {
         DeviceKeystoreVault(dataDir = MorphPaths.resolveDataDir())
     },
-    private val apkVerifierProvider: () -> PatchedApkVerifier = { PatchedApkVerifier() },
+    private val apkVerifierProvider: () -> PatchedApkVerifier = { PatchedApkVerifier(keystoreVaultProvider()) },
     private val envProvider: () -> Map<String, String> = { System.getenv() },
     private val stdin: InputStream = System.`in`,
     private val out: PrintStream = System.out,

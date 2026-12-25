@@ -61,7 +61,7 @@ class SecurityAuditTest {
 
     private fun approved(verdict: SecurityAuditVerdict): SecurityAuditReport {
         val result = verdict as? SecurityAuditVerdict.Approved ?: fail("expected approval, got ${(verdict as SecurityAuditVerdict.Rejected).findings}")
-        assertEquals("PASSED", result.metadata.status)
+        assertEquals(AuditStatus.PASSED, result.metadata.status)
         return result.metadata.report ?: fail("approval carries no report")
     }
 

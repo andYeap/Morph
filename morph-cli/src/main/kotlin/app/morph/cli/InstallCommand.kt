@@ -66,16 +66,10 @@ internal class InstallCommand(
         try {
             // adb must receive exactly the bytes that were verified.
             val apk = Files.copy(options.apk, workDir.resolve("patched.apk"))
-            // A sidecar report is not signed, so it is checked in addition to the signed report inside the
-            // APK and never instead of it.
-            val verifier = verifierProvider()
-            val report = verifier.verify(apkPath = apk)
-            val sidecarErrors = options.auditReport
-                ?.let { verifier.verify(apkPath = apk, auditReportPath = it).errors }.orEmpty()
-            val errors = (report.errors + sidecarErrors).distinct()
-            if (!report.valid || errors.isNotEmpty()) {
+            val report = verifierProvider().verify(apkPath = apk, auditReportPath = options.auditReport)
+            if (!report.valid) {
                 err.println("Security Error: verification failed, nothing was sent to the device")
-                for (error in errors) err.println("  - ${printable(error)}")
+                for (error in report.errors) err.println("  - ${printable(error)}")
                 return 1
             }
             out.println("Verified      : APK SHA-256 ${report.apkSha256}, Security Audit PASSED")

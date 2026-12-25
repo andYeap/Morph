@@ -6,7 +6,7 @@ import java.io.PrintStream
 import java.nio.file.Path
 
 internal class VerifyCommand(
-    private val verifierProvider: () -> PatchedApkVerifier = { PatchedApkVerifier() },
+    private val verifierProvider: () -> PatchedApkVerifier,
     private val out: PrintStream,
     private val err: PrintStream,
 ) {
@@ -54,7 +54,6 @@ internal class VerifyCommand(
             verifierProvider().verify(
                 apkPath = apkPath,
                 auditReportPath = auditReportPath,
-                requireAuditReport = true,
             )
         } catch (e: Exception) {
             if (asJson) {
@@ -99,8 +98,8 @@ internal class VerifyCommand(
                 "(present=${report.auditReport.present}, source=${report.auditReport.source ?: "none"})"
         )
         report.auditReport.metadata?.let { meta ->
-            appendLine("  Package: ${meta.targetPackage} status=${meta.status} unsigned=${meta.unsignedBundle}")
-            for (line in meta.report?.summaryLines().orEmpty()) {
+            appendLine("  Package: ${meta.targetPackage} status=${meta.status.name} unsigned=${meta.unsignedBundle}")
+            for (line in meta.report.summaryLines()) {
                 appendLine("  " + line.map { if (it.isISOControl()) '?' else it }.joinToString(""))
             }
         }
@@ -137,10 +136,10 @@ internal class VerifyCommand(
             append("\"valid\":${report.auditReport.valid},")
             append("\"source\":${report.auditReport.source?.let { "\"${escapeJson(it)}\"" } ?: "null"}")
             if (meta != null) {
-                append(",\"status\":\"${escapeJson(meta.status)}\"")
+                append(",\"status\":\"${meta.status.name}\"")
                 append(",\"targetPackage\":\"${escapeJson(meta.targetPackage)}\"")
                 append(",\"unsigned\":${meta.unsignedBundle}")
-                meta.report?.let { append(",\"report\":${it.toJson()}") }
+                append(",\"report\":${meta.report.toJson()}")
             }
             append("}")
         }

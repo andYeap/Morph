@@ -2,6 +2,9 @@ package app.morph.patcher.audit
 
 import app.morph.patcher.bundle.JsonValue
 
+/** Verdict recorded in a Security Audit report. Only [PASSED] is ever signed into a Patched APK. */
+enum class AuditStatus { PASSED, FAILED }
+
 data class NativeLibraryChange(val path: String, val change: String, val sha256: String)
 
 /** What the Security Audit saw in a candidate it approved. Findings never appear here: they reject. */
@@ -51,7 +54,7 @@ data class SecurityAuditReport(
             fun text(value: JsonValue?) = (value as? JsonValue.Str)?.value
                 ?: throw IllegalArgumentException("Malformed Security Audit report: expected a string")
             fun strings(field: String) = items(obj, field).map(::text)
-            return SecurityAuditReport(
+            val report = SecurityAuditReport(
                 permissionsAdded = strings("permissionsAdded"),
                 componentsAdded = strings("componentsAdded"),
                 nativeLibraryChanges = items(obj, "nativeLibraryChanges").map {
@@ -65,6 +68,13 @@ data class SecurityAuditReport(
                 modifiedClasses = strings("modifiedClasses"),
                 networkHosts = strings("networkHosts"),
             )
+            require((obj.entries["addedClassCount"] as? JsonValue.Num)?.asInt() == report.addedClasses.size) {
+                "Malformed Security Audit report: addedClassCount does not match addedClasses"
+            }
+            require(strings("addedClassPackages") == report.addedClassPackages) {
+                "Malformed Security Audit report: addedClassPackages does not match addedClasses"
+            }
+            return report
         }
     }
 }

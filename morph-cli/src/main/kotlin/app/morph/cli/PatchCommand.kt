@@ -128,7 +128,7 @@ internal class PatchCommand(
         appendLine("Certificate Pin  : MATCHED (${r.matchedSourcePinSha256})")
         appendLine("Merged splits    : ${r.mergedSplitCount}")
         appendLine("Unsigned bundle  : ${r.unsignedBundle}")
-        appendLine("Security Audit   : ${r.auditStatus}")
+        appendLine("Security Audit   : ${r.auditStatus.name}")
         appendLine("Audit report     : ${r.sidecarAuditReportPath}")
         appendLine("Patches          : ${r.appliedPatches.joinToString(", ")}")
         appendLine("Runtime Ext.     : ${r.runtimeExtensionsMerged.joinToString(", ").ifEmpty { "(none)" }}")
@@ -136,7 +136,7 @@ internal class PatchCommand(
         appendLine("Replaced classes : ${r.dexChanges.replacedClasses.size}")
         appendLine("Added classes    : ${r.dexChanges.addedClasses.size}")
         appendLine(".so aligned 16K  : ${r.repackSummary.soAlignedCount}")
-        for (line in r.auditReport?.summaryLines().orEmpty()) appendLine(printable(line))
+        for (line in r.auditReport.summaryLines()) appendLine(printable(line))
         for (line in r.logs) appendLine("  [patch] ${printable(line)}")
     }
 
@@ -151,8 +151,8 @@ internal class PatchCommand(
             "\"matchedPinSha256\":${string(r.matchedSourcePinSha256)}," +
             "\"mergedSplitCount\":${r.mergedSplitCount}," +
             "\"unsigned\":${r.unsignedBundle}," +
-            "\"auditStatus\":${string(r.auditStatus)}," +
-            "\"audit\":${r.auditReport?.toJson() ?: "null"}," +
+            "\"auditStatus\":${string(r.auditStatus.name)}," +
+            "\"audit\":${r.auditReport.toJson()}," +
             "\"auditReport\":${r.sidecarAuditReportPath?.let { string(it.toString()) } ?: "null"}," +
             "\"appliedPatches\":${array(r.appliedPatches)}," +
             "\"runtimeExtensions\":${array(r.runtimeExtensionsMerged)}," +

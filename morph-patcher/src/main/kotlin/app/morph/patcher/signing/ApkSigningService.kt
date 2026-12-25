@@ -2,6 +2,7 @@ package app.morph.patcher.signing
 
 import app.morph.nativecore.NativeCore
 import app.morph.nativecore.RepackSummary
+import app.morph.patcher.audit.AuditStatus
 import app.morph.patcher.audit.SecurityAuditReport
 import app.morph.patcher.audit.jsonString
 import app.morph.patcher.bundle.JsonValue
@@ -26,18 +27,18 @@ import java.util.zip.ZipOutputStream
 
 data class SecurityAuditMetadata(
     val schemaVersion: Int = 1,
-    val status: String = "PASSED",
+    val status: AuditStatus = AuditStatus.PASSED,
     val targetPackage: String,
     val unsignedBundle: Boolean = false,
     val signerCertificateSha256: String? = null,
     val apkSha256: String? = null,
     val generatedAt: String = Instant.now().toString(),
-    val report: SecurityAuditReport? = null,
+    val report: SecurityAuditReport,
 ) {
     fun toJson(): String = buildString {
         append("{")
         append("\"schemaVersion\":$schemaVersion,")
-        append("\"status\":${jsonString(status)},")
+        append("\"status\":${jsonString(status.name)},")
         append("\"targetPackage\":${jsonString(targetPackage)},")
         append("\"unsigned\":$unsignedBundle,")
         if (signerCertificateSha256 != null) {
@@ -46,9 +47,7 @@ data class SecurityAuditMetadata(
         if (apkSha256 != null) {
             append("\"apkSha256\":${jsonString(apkSha256)},")
         }
-        if (report != null) {
-            append("\"report\":${report.toJson()},")
-        }
+        append("\"report\":${report.toJson()},")
         append("\"generatedAt\":${jsonString(generatedAt)}")
         append("}")
     }
@@ -68,16 +67,19 @@ data class SecurityAuditMetadata(
             return SecurityAuditMetadata(
                 schemaVersion = (root.entries["schemaVersion"] as? JsonValue.Num)?.asInt()
                     ?: missing("integer", "schemaVersion"),
-                status = string("status"),
+                status = string("status").let { name ->
+                    AuditStatus.entries.firstOrNull { it.name == name }
+                        ?: throw IllegalArgumentException("Malformed Security Audit JSON: unknown status '$name'")
+                },
                 targetPackage = string("targetPackage"),
                 unsignedBundle = (root.entries["unsigned"] as? JsonValue.Bool)?.value
                     ?: missing("boolean", "unsigned"),
-                signerCertificateSha256 = optionalString("signerCertificateSha256"),
+                signerCertificateSha256 = string("signerCertificateSha256"),
                 apkSha256 = optionalString("apkSha256"),
                 generatedAt = string("generatedAt"),
-                report = root.entries["report"]?.let {
-                    SecurityAuditReport.fromJson(it as? JsonValue.Obj ?: missing("object", "report"))
-                },
+                report = SecurityAuditReport.fromJson(
+                    root.entries["report"] as? JsonValue.Obj ?: missing("object", "report"),
+                ),
             )
         }
     }
