@@ -1,9 +1,15 @@
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("Morph Native Core requires a 64-bit target architecture.");
 
-use jni::objects::JClass;
-use jni::sys::jstring;
+pub mod crypto;
+pub mod vault;
+
+use jni::objects::{JByteArray, JClass, JString};
+use jni::sys::{jbyteArray, jstring};
 use jni::JNIEnv;
+use std::path::PathBuf;
+use vault::VaultError;
+use zeroize::Zeroizing;
 
 pub fn core_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -39,6 +45,42 @@ fn new_jstring(env: &mut JNIEnv<'_>, value: &str) -> jstring {
     }
 }
 
+fn throw_java_exception(env: &mut JNIEnv<'_>, class: &str, message: &str) {
+    let _ = env.throw_new(class, message);
+}
+
+fn throw_vault_error(env: &mut JNIEnv<'_>, err: VaultError) {
+    let class = match err {
+        VaultError::EmptyPassphrase => "java/lang/IllegalArgumentException",
+        VaultError::InvalidFormat(_) | VaultError::AuthenticationFailed => {
+            "java/lang/SecurityException"
+        }
+        VaultError::IoFailure(_) => "java/io/IOException",
+        VaultError::CryptoFailure(_) => "java/lang/IllegalStateException",
+    };
+    throw_java_exception(env, class, &err.to_string());
+}
+
+fn read_secret_bytes(env: &mut JNIEnv<'_>, arr: &JByteArray<'_>) -> Option<Zeroizing<Vec<u8>>> {
+    match env.convert_byte_array(arr) {
+        Ok(bytes) => Some(Zeroizing::new(bytes)),
+        Err(e) => {
+            throw_java_exception(env, "java/lang/IllegalArgumentException", &e.to_string());
+            None
+        }
+    }
+}
+
+fn read_jstring(env: &mut JNIEnv<'_>, value: &JString<'_>) -> Option<String> {
+    match env.get_string(value) {
+        Ok(s) => Some(s.into()),
+        Err(e) => {
+            throw_java_exception(env, "java/lang/IllegalArgumentException", &e.to_string());
+            None
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeVersion<'local>(
     mut env: JNIEnv<'local>,
@@ -53,6 +95,148 @@ pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeAbi<'loc
     _class: JClass<'local>,
 ) -> jstring {
     new_jstring(&mut env, active_abi())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeGenerateEd25519Keypair<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jbyteArray {
+    match crypto::generate_ed25519_keypair() {
+        Ok(keypair) => match env.byte_array_from_slice(keypair.as_ref()) {
+            Ok(arr) => arr.into_raw(),
+            Err(e) => {
+                throw_java_exception(&mut env, "java/lang/IllegalStateException", &e.to_string());
+                std::ptr::null_mut()
+            }
+        },
+        Err(e) => {
+            throw_java_exception(&mut env, "java/lang/IllegalStateException", &e.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeEncryptVault<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    plaintext: JByteArray<'local>,
+    passphrase: JByteArray<'local>,
+) -> jbyteArray {
+    let Some(pt) = read_secret_bytes(&mut env, &plaintext) else {
+        return std::ptr::null_mut();
+    };
+    let Some(pw) = read_secret_bytes(&mut env, &passphrase) else {
+        return std::ptr::null_mut();
+    };
+
+    match vault::encrypt_vault(pt.as_slice(), pw.as_slice()) {
+        Ok(sealed) => match env.byte_array_from_slice(&sealed) {
+            Ok(arr) => arr.into_raw(),
+            Err(e) => {
+                throw_java_exception(&mut env, "java/lang/IllegalStateException", &e.to_string());
+                std::ptr::null_mut()
+            }
+        },
+        Err(e) => {
+            throw_vault_error(&mut env, e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeDecryptVault<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    sealed: JByteArray<'local>,
+    passphrase: JByteArray<'local>,
+) -> jbyteArray {
+    let sealed_bytes = match env.convert_byte_array(&sealed) {
+        Ok(b) => b,
+        Err(e) => {
+            throw_java_exception(
+                &mut env,
+                "java/lang/IllegalArgumentException",
+                &e.to_string(),
+            );
+            return std::ptr::null_mut();
+        }
+    };
+    let Some(pw) = read_secret_bytes(&mut env, &passphrase) else {
+        return std::ptr::null_mut();
+    };
+
+    match vault::decrypt_vault(&sealed_bytes, pw.as_slice()) {
+        Ok(plaintext) => match env.byte_array_from_slice(plaintext.as_slice()) {
+            Ok(arr) => arr.into_raw(),
+            Err(e) => {
+                throw_java_exception(&mut env, "java/lang/IllegalStateException", &e.to_string());
+                std::ptr::null_mut()
+            }
+        },
+        Err(e) => {
+            throw_vault_error(&mut env, e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeWriteVaultFile<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+    plaintext: JByteArray<'local>,
+    passphrase: JByteArray<'local>,
+) {
+    let Some(path_str) = read_jstring(&mut env, &path) else {
+        return;
+    };
+    let Some(pt) = read_secret_bytes(&mut env, &plaintext) else {
+        return;
+    };
+    let Some(pw) = read_secret_bytes(&mut env, &passphrase) else {
+        return;
+    };
+
+    let target = PathBuf::from(path_str);
+    if let Err(e) = vault::write_vault_file(&target, pt.as_slice(), pw.as_slice()) {
+        throw_vault_error(&mut env, e);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeReadVaultFile<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+    passphrase: JByteArray<'local>,
+) -> jbyteArray {
+    let Some(path_str) = read_jstring(&mut env, &path) else {
+        return std::ptr::null_mut();
+    };
+    let Some(pw) = read_secret_bytes(&mut env, &passphrase) else {
+        return std::ptr::null_mut();
+    };
+
+    let target = PathBuf::from(path_str);
+    match vault::read_vault_file(&target, pw.as_slice()) {
+        Ok(plaintext) => match env.byte_array_from_slice(plaintext.as_slice()) {
+            Ok(arr) => arr.into_raw(),
+            Err(e) => {
+                throw_java_exception(&mut env, "java/lang/IllegalStateException", &e.to_string());
+                std::ptr::null_mut()
+            }
+        },
+        Err(e) => {
+            throw_vault_error(&mut env, e);
+            std::ptr::null_mut()
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,15 +1,42 @@
 package app.morph.cli
 
+import app.morph.patcher.config.MorphPaths
 import app.morph.patcher.doctor.CheckStatus
 import app.morph.patcher.doctor.DoctorEnvironment
 import app.morph.patcher.doctor.DoctorReport
 import app.morph.patcher.doctor.DoctorService
+import app.morph.patcher.keyring.TrustedKeyringStore
+import app.morph.patcher.keystore.DeviceKeystoreVault
+import java.io.InputStream
 import java.io.PrintStream
 import kotlin.system.exitProcess
+
+internal fun escapeJson(value: String): String {
+    return buildString(value.length) {
+        for (ch in value) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> append(ch)
+            }
+        }
+    }
+}
 
 class MorphCli(
     private val doctorService: DoctorService = DoctorService(),
     private val environmentProvider: () -> DoctorEnvironment = { DoctorEnvironment.system() },
+    private val keyringStoreProvider: () -> TrustedKeyringStore = {
+        TrustedKeyringStore(configDir = MorphPaths.resolveConfigDir())
+    },
+    private val keystoreVaultProvider: () -> DeviceKeystoreVault = {
+        DeviceKeystoreVault(dataDir = MorphPaths.resolveDataDir())
+    },
+    private val envProvider: () -> Map<String, String> = { System.getenv() },
+    private val stdin: InputStream = System.`in`,
     private val out: PrintStream = System.out,
     private val err: PrintStream = System.err,
 ) {
@@ -25,6 +52,8 @@ class MorphCli(
 
         return when (val command = args[0]) {
             "doctor" -> runDoctor(args.drop(1))
+            "keyring" -> KeyringCommands(keyringStoreProvider, out, err).execute(args.drop(1))
+            "keystore" -> KeystoreCommands(keystoreVaultProvider, envProvider, stdin, out, err).execute(args.drop(1))
             "-h", "--help", "help" -> {
                 printUsage()
                 0
@@ -89,28 +118,15 @@ class MorphCli(
         return "{\"healthy\":${report.isHealthy},\"checks\":[$checksJson]}"
     }
 
-    private fun escapeJson(value: String): String {
-        return buildString(value.length) {
-            for (ch in value) {
-                when (ch) {
-                    '\\' -> append("\\\\")
-                    '"' -> append("\\\"")
-                    '\n' -> append("\\n")
-                    '\r' -> append("\\r")
-                    '\t' -> append("\\t")
-                    else -> append(ch)
-                }
-            }
-        }
-    }
-
     private fun printUsage(stream: PrintStream = out) {
         stream.println("Usage: morph-cli <command> [options]")
         stream.println()
         stream.println("Commands:")
-        stream.println("  doctor [--json]   Verify Native Core, 64-bit ABI, JVM, ADB, XDG dirs, and lockfiles offline")
-        stream.println("  version           Print CLI version")
-        stream.println("  help              Show this message")
+        stream.println("  doctor [--json]                              Verify Native Core, 64-bit ABI, JVM, ADB, XDG dirs, and lockfiles offline")
+        stream.println("  keyring <keygen|add|list|remove> [options]   Manage Trusted Keyring Ed25519 public keys")
+        stream.println("  keystore <init|info|export|verify> [options] Manage encrypted Device Keystore Vault")
+        stream.println("  version                                      Print CLI version")
+        stream.println("  help                                         Show this message")
     }
 }
 
