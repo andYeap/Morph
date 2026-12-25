@@ -1,9 +1,11 @@
 package app.morph.patcher.bundle
 
 import app.morph.nativecore.NativeCore
+import app.morph.patcher.io.Archives
 import app.morph.patcher.keyring.TrustedKeyEntry
 import app.morph.patcher.keyring.TrustedKeyringStore
-import java.io.ByteArrayOutputStream
+import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile
+import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -26,11 +28,23 @@ data class PatchBundleInspectionReport(
     val totalUncompressedBytes: Long,
     val entries: List<String>,
     val manifest: CapabilityManifest,
+    /** Nama biner kelas Patch, dari indeks kelas patch di bundel. */
+    val patchClassNames: List<String> = emptyList(),
 )
 
 object PatchBundleInspector {
     const val MANIFEST_ENTRY_NAME: String = "manifest.json"
-    private const val MAX_MANIFEST_BYTES: Int = 1024 * 1024
+    const val DEX_ENTRY_NAME: String = "classes.dex"
+
+    /** Satu nama kelas biner per baris: kelas bundel mana yang merupakan Patch. */
+    const val PATCH_INDEX_ENTRY_NAME: String = "patches.idx"
+
+    private const val MAX_MANIFEST_BYTES = 1024L * 1024
+    private const val MAX_DEX_BYTES = 32L * 1024 * 1024
+
+    /** `classes.dex` wajib jalan di API 26, yang membaca DEX 035, 037, dan 038. */
+    private val API_26_DEX_MAGIC = listOf("035", "037", "038").map { "dex\n$it\u0000" }
+    private val CLASS_NAME = Regex("""[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*""")
 
     fun signBundle(bundlePath: Path, secretSeed: ByteArray): String {
         val normalized = bundlePath.toAbsolutePath().normalize()
@@ -67,13 +81,12 @@ object PatchBundleInspector {
             throw SecurityException("Patch Bundle is missing required '$MANIFEST_ENTRY_NAME'")
         }
 
-        val manifestJson = ZipFile(normalized.toFile()).use { zip ->
-            val entry = zip.getEntry(MANIFEST_ENTRY_NAME)
-                ?: throw SecurityException("Patch Bundle is missing required '$MANIFEST_ENTRY_NAME'")
-            zip.getInputStream(entry).use { stream ->
-                readBoundedUtf8(stream, MAX_MANIFEST_BYTES)
-            }
+        fun read(name: String, maxBytes: Long): ByteArray = ZipFile(normalized.toFile()).use { zip ->
+            val entry = zip.getEntry(name)
+                ?: throw SecurityException("Patch Bundle is missing required '$name'")
+            Archives.readEntry(zip, entry, maxBytes)
         }
+        val manifestJson = read(MANIFEST_ENTRY_NAME, MAX_MANIFEST_BYTES).toString(StandardCharsets.UTF_8)
 
         val manifest = CapabilityManifestParser.parse(manifestJson)
         for (ext in manifest.runtimeExtensions) {
@@ -83,6 +96,13 @@ object PatchBundleInspector {
                 )
             }
         }
+
+        val patchClassNames = validatePatchCode(
+            dex = read(DEX_ENTRY_NAME, MAX_DEX_BYTES),
+            index = read(PATCH_INDEX_ENTRY_NAME, MAX_MANIFEST_BYTES).toString(StandardCharsets.UTF_8),
+            entries = parsed.entries,
+            declaresPatches = manifest.patches.isNotEmpty(),
+        )
 
         val matchedKey = parsed.signerPublicKeyHex?.let { hex ->
             trustedKeys.firstOrNull { it.publicKeyHex.equals(hex, ignoreCase = true) }
@@ -100,6 +120,7 @@ object PatchBundleInspector {
             totalUncompressedBytes = parsed.totalUncompressedBytes,
             entries = parsed.entries,
             manifest = manifest,
+            patchClassNames = patchClassNames,
         )
     }
 
@@ -153,19 +174,43 @@ object PatchBundleInspector {
         )
     }
 
-    private fun readBoundedUtf8(stream: java.io.InputStream, maxBytes: Int): String {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(4096)
-        var total = 0
-        while (true) {
-            val read = stream.read(buf)
-            if (read < 0) break
-            total += read
-            if (total > maxBytes) {
-                throw SecurityException("Capability Manifest exceeds maximum allowed size ($maxBytes bytes)")
-            }
-            out.write(buf, 0, read)
+    /**
+     * Memeriksa secara statis bahwa dua bentuk bytecode Patch dan indeks kelas patch saling cocok.
+     * Tidak ada yang dimuat.
+     */
+    private fun validatePatchCode(
+        dex: ByteArray,
+        index: String,
+        entries: List<String>,
+        declaresPatches: Boolean,
+    ): List<String> {
+        if (dex.size < 8 || String(dex, 0, 8, StandardCharsets.US_ASCII) !in API_26_DEX_MAGIC) {
+            throw SecurityException("'$DEX_ENTRY_NAME' is not a DEX file that API 26 can load")
         }
-        return out.toString(StandardCharsets.UTF_8)
+        val dexClasses = try {
+            DexBackedDexFile.fromInputStream(null, ByteArrayInputStream(dex)).classes.map { it.type }.toSet()
+        } catch (e: Exception) {
+            throw SecurityException("'$DEX_ENTRY_NAME' is unreadable: ${e.message}", e)
+        }
+        fun inDex(className: String) = "L${className.replace('.', '/')};" in dexClasses
+
+        val jvmClasses = entries.filter { it.endsWith(".class") }.map { it.removeSuffix(".class").replace('/', '.') }
+        jvmClasses.firstOrNull { !inDex(it) }?.let {
+            throw SecurityException("'$DEX_ENTRY_NAME' does not define the bundle class $it")
+        }
+
+        val indexed = index.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (declaresPatches && indexed.isEmpty()) {
+            throw SecurityException("The patch class index '$PATCH_INDEX_ENTRY_NAME' is empty")
+        }
+        val seen = HashSet<String>()
+        val available = jvmClasses.toSet()
+        for (name in indexed) {
+            if (!CLASS_NAME.matches(name) || name !in available) {
+                throw SecurityException("Patch class index names $name, which is not a .class entry of the bundle")
+            }
+            if (!seen.add(name)) throw SecurityException("Patch class index names $name twice")
+        }
+        return indexed
     }
 }

@@ -1,10 +1,13 @@
 package app.morph.patcher.engine
 
 import app.morph.nativecore.RepackSummary
+import app.morph.patcher.PatcherEngine
+import app.morph.patcher.io.Archives
 import app.morph.patcher.api.BytecodeEditor
 import app.morph.patcher.api.Fingerprint
 import app.morph.patcher.api.PatchExecutionContext
 import app.morph.patcher.api.ResourceEditor
+import app.morph.patcher.audit.AuditStatus
 import app.morph.patcher.audit.SecurityAudit
 import app.morph.patcher.audit.SecurityAuditReport
 import app.morph.patcher.apk.TargetApkInspector
@@ -23,8 +26,6 @@ import app.morph.patcher.split.SplitApkMerger
 import java.io.BufferedOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.zip.CRC32
-import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
@@ -52,8 +53,8 @@ data class PatchSessionResult(
     val resourcesModified: Boolean,
     val manifestModified: Boolean,
     val unsignedBundle: Boolean,
-    val auditStatus: String,
-    val auditReport: SecurityAuditReport?,
+    val auditStatus: AuditStatus,
+    val auditReport: SecurityAuditReport,
     val logs: List<String>,
     val repackSummary: RepackSummary,
     val sidecarAuditReportPath: Path?,
@@ -79,8 +80,7 @@ class PatcherSession(
     private val signingService: ApkSigningService = ApkSigningService(),
 ) {
     private companion object {
-        val DEX_ENTRY_REGEX = Regex("""^classes\d*\.dex$""")
-        const val RUNTIME_EXTENSION_SUFFIX = ".mre"
+        const val MAX_BUNDLE_ENTRY_BYTES = 32L * 1024 * 1024
     }
 
     private class BundlePayload(
@@ -103,6 +103,12 @@ class PatcherSession(
                 trustedKeys = request.trustedKeys,
                 allowUnsignedDev = request.allowUnsignedBundle,
             )
+            val minEngine = bundle.manifest.minPatcherEngineVersion
+            if (!PatcherEngine.satisfies(minEngine)) {
+                throw SecurityException(
+                    "Patch Bundle requires Patcher Engine $minEngine or newer; this is ${PatcherEngine.VERSION}"
+                )
+            }
             val unsignedBundle = bundle.signatureStatus == BundleSignatureStatus.UNSIGNED_DEV_OVERRIDE
 
             fun verify(members: List<Path>) =
@@ -131,7 +137,7 @@ class PatcherSession(
             val resourceEditor = IncrementalResourceEditor(targetApk)
             val logs = mutableListOf<String>()
             val appliedPatches = runPatches(
-                payload.classes, bundle.manifest, source.packageName, dexWorkspace, resourceEditor, logs,
+                payload.classes, bundle.patchClassNames, bundle.manifest, source.packageName, dexWorkspace, resourceEditor, logs,
             )
 
             val dexChanges = dexWorkspace.buildPatchedDexEntries(payload.runtimeExtensions)
@@ -205,20 +211,21 @@ class PatcherSession(
         val classes = LinkedHashMap<String, ByteArray>()
         val extensions = mutableListOf<RuntimeExtensionPayload>()
         ZipFile(bundle.bundlePath.toFile()).use { zip ->
-            fun read(name: String) = zip.getInputStream(zip.getEntry(name)).use { it.readBytes() }
+            // Native Core sudah membuktikan setiap ukuran yang dinyatakan, dan pembacaan tidak pernah melewatinya.
+            fun read(name: String) = Archives.readEntry(zip, zip.getEntry(name), MAX_BUNDLE_ENTRY_BYTES)
 
             for (name in bundle.entries) {
                 when {
                     name.endsWith(".class") ->
                         classes[name.removeSuffix(".class").replace('/', '.')] = read(name)
-                    name.endsWith(RUNTIME_EXTENSION_SUFFIX) && name !in bundle.manifest.runtimeExtensions ->
+                    name.endsWith(Archives.RUNTIME_EXTENSION_SUFFIX) && name !in bundle.manifest.runtimeExtensions ->
                         throw SecurityException("Runtime Extension '$name' is not declared in the Capability Manifest")
                 }
             }
             for (name in bundle.manifest.runtimeExtensions.distinct()) {
                 // Anything else, `classes.dex` included, is desktop Patch code and must not reach the device.
-                if (!name.endsWith(RUNTIME_EXTENSION_SUFFIX)) {
-                    throw SecurityException("Runtime Extension '$name' must be a $RUNTIME_EXTENSION_SUFFIX entry")
+                if (!name.endsWith(Archives.RUNTIME_EXTENSION_SUFFIX)) {
+                    throw SecurityException("Runtime Extension '$name' must be a ${Archives.RUNTIME_EXTENSION_SUFFIX} entry")
                 }
                 extensions += RuntimeExtensionPayload(name, read(name))
             }
@@ -228,6 +235,7 @@ class PatcherSession(
 
     private fun runPatches(
         bundleClasses: Map<String, ByteArray>,
+        patchClassNames: List<String>,
         manifest: CapabilityManifest,
         targetPackage: String,
         dexWorkspace: DexPatchWorkspace,
@@ -235,7 +243,14 @@ class PatcherSession(
         logs: MutableList<String>,
     ): List<String> {
         val loader = RestrictedPatchClassLoader(bundleClasses)
-        val discovered = loader.discoverPatches().map { it.id to it }
+        val patches = loader.discoverPatches()
+        val discoveredClasses = patches.map { it.javaClass.name }.sorted()
+        if (discoveredClasses != patchClassNames.sorted()) {
+            throw SecurityException(
+                "Patch classes $discoveredClasses do not match the patch class index ${patchClassNames.sorted()}"
+            )
+        }
+        val discovered = patches.map { it.id to it }
         val declaredIds = manifest.patches.map { it.id }
         if (discovered.map { it.first }.sorted() != declaredIds.sorted()) {
             throw SecurityException(
@@ -302,71 +317,24 @@ class PatcherSession(
     ) {
         ZipFile(sourceApk.toFile()).use { zipIn ->
             ZipOutputStream(BufferedOutputStream(Files.newOutputStream(outputApk))).use { zipOut ->
-                val entries = zipIn.entries()
-                val buf = ByteArray(64 * 1024)
-                while (entries.hasMoreElements()) {
-                    val entry = entries.nextElement()
+                for (entry in zipIn.entries()) {
                     val name = entry.name
-                    if (DEX_ENTRY_REGEX.matches(name)) continue
+                    if (Archives.DEX_ENTRY.matches(name)) continue
                     if (modifiedResourcesArsc != null && name == "resources.arsc") continue
                     if (modifiedManifest != null && name == "AndroidManifest.xml") continue
-
-                    val outEntry = ZipEntry(name)
-                    outEntry.time = entry.time
-                    if (entry.method == ZipEntry.STORED) {
-                        outEntry.method = ZipEntry.STORED
-                        outEntry.size = entry.size
-                        outEntry.compressedSize = entry.compressedSize
-                        outEntry.crc = entry.crc
-                    } else {
-                        outEntry.method = ZipEntry.DEFLATED
-                    }
-                    zipOut.putNextEntry(outEntry)
-                    if (!entry.isDirectory) {
-                        zipIn.getInputStream(entry).use { input ->
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n <= 0) break
-                                zipOut.write(buf, 0, n)
-                            }
-                        }
-                    }
-                    zipOut.closeEntry()
+                    Archives.copyEntry(zipIn, entry, zipOut)
                 }
 
                 for ((dexName, dexBytes) in dexEntries) {
-                    writeStoredEntry(zipOut, dexName, dexBytes)
+                    Archives.writeStoredEntry(zipOut, dexName, dexBytes)
                 }
                 if (modifiedResourcesArsc != null) {
-                    writeStoredEntry(zipOut, "resources.arsc", modifiedResourcesArsc)
+                    Archives.writeStoredEntry(zipOut, "resources.arsc", modifiedResourcesArsc)
                 }
                 if (modifiedManifest != null) {
-                    writeDeflatedEntry(zipOut, "AndroidManifest.xml", modifiedManifest)
+                    Archives.writeDeflatedEntry(zipOut, "AndroidManifest.xml", modifiedManifest)
                 }
             }
         }
-    }
-
-    private fun writeStoredEntry(zipOut: ZipOutputStream, name: String, bytes: ByteArray) {
-        val entry = ZipEntry(name).apply {
-            method = ZipEntry.STORED
-            size = bytes.size.toLong()
-            compressedSize = bytes.size.toLong()
-            crc = CRC32().apply { update(bytes) }.value
-            time = 0L
-        }
-        zipOut.putNextEntry(entry)
-        zipOut.write(bytes)
-        zipOut.closeEntry()
-    }
-
-    private fun writeDeflatedEntry(zipOut: ZipOutputStream, name: String, bytes: ByteArray) {
-        val entry = ZipEntry(name).apply {
-            method = ZipEntry.DEFLATED
-            time = 0L
-        }
-        zipOut.putNextEntry(entry)
-        zipOut.write(bytes)
-        zipOut.closeEntry()
     }
 }

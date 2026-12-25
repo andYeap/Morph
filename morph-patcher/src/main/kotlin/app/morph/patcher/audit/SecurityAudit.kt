@@ -1,12 +1,13 @@
 package app.morph.patcher.audit
 
+import app.morph.patcher.io.Digests
 import app.morph.patcher.bundle.DeclaredCapabilities
 import app.morph.patcher.engine.PatchedApkCandidate
 import app.morph.patcher.engine.SecurityAuditGate
 import app.morph.patcher.engine.SecurityAuditVerdict
+import app.morph.patcher.io.Archives
 import app.morph.patcher.signing.SecurityAuditMetadata
 import java.io.ByteArrayInputStream
-import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
@@ -18,8 +19,7 @@ class SecurityAudit : SecurityAuditGate {
     private companion object {
         const val MANIFEST = "AndroidManifest.xml"
         const val RESOURCES = "resources.arsc"
-        const val MAX_PARSED_ENTRY_BYTES = 512 * 1024 * 1024
-        val DEX_ENTRY = Regex("""^classes\d*\.dex$""")
+        const val MAX_PARSED_ENTRY_BYTES = 512L * 1024 * 1024
 
         /** Libraries every Android device provides to an app; anything else must ship inside the APK. */
         val SYSTEM_LIBRARIES = setOf(
@@ -41,7 +41,7 @@ class SecurityAudit : SecurityAuditGate {
         }
         return if (report != null && findings.isEmpty()) {
             SecurityAuditVerdict.Approved(
-                SecurityAuditMetadata(status = "PASSED", targetPackage = candidate.targetPackage, report = report)
+                SecurityAuditMetadata(targetPackage = candidate.targetPackage, report = report)
             )
         } else {
             SecurityAuditVerdict.Rejected(findings.toList())
@@ -87,15 +87,15 @@ class SecurityAudit : SecurityAuditGate {
                 }
 
                 fun dexEntries(zip: ZipFile, entries: Map<String, ZipEntry>) =
-                    entries.filterKeys(DEX_ENTRY::matches).mapValues { read(zip, it.value) }
+                    entries.filterKeys(Archives.DEX_ENTRY::matches).mapValues { read(zip, it.value) }
                 val dex = DexAudit.compare(dexEntries(target, before), dexEntries(patched, after))
                 findings += problems
                 findings += dex.findings
                 checkClasses(candidate, target, before, dex, capabilities, findings)
                 for ((text, site) in dex.strings) strings.putIfAbsent(text, site)
 
-                val hosts = checkNetwork(strings, capabilities, findings)
-                checkCode(dex.symbols, capabilities, findings)
+                val hosts = checkNetwork(strings, dex.symbols.any(CodeRisks::isNetworkApi), capabilities, findings)
+                checkCode(dex, libraries, capabilities, findings)
 
                 return SecurityAuditReport(
                     permissionsAdded = manifest?.permissionsAdded.orEmpty(),
@@ -120,23 +120,10 @@ class SecurityAudit : SecurityAuditGate {
     }
 
     private fun read(zip: ZipFile, entry: ZipEntry): ByteArray {
-        val bytes = zip.getInputStream(entry).use { it.readNBytes(MAX_PARSED_ENTRY_BYTES + 1) }
-        require(bytes.size <= MAX_PARSED_ENTRY_BYTES) { "APK entry '${entry.name}' is too large to audit" }
-        return bytes
+        return Archives.readEntry(zip, entry, MAX_PARSED_ENTRY_BYTES)
     }
 
-    private fun sha256(zip: ZipFile, entry: ZipEntry): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        zip.getInputStream(entry).use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
+    private fun sha256(zip: ZipFile, entry: ZipEntry): String = zip.getInputStream(entry).use(Digests::sha256Hex)
 
     /** A Patch can only rewrite DEX, resources, and the Manifest; every other entry must be untouched. */
     private fun checkOtherEntries(
@@ -147,7 +134,7 @@ class SecurityAudit : SecurityAuditGate {
         findings: MutableSet<String>,
     ) {
         for (name in before.keys + after.keys) {
-            if (name == MANIFEST || name == RESOURCES || name.endsWith(".so") || DEX_ENTRY.matches(name)) continue
+            if (name == MANIFEST || name == RESOURCES || name.endsWith(".so") || Archives.DEX_ENTRY.matches(name)) continue
             val old = before[name]
             val new = after[name]
             when {
@@ -227,10 +214,10 @@ class SecurityAudit : SecurityAuditGate {
         for (removed in dex.removedClasses) findings += "DEX: class ${className(removed)} was removed"
 
         // No Capability Manifest field lets a Runtime Extension stand in for a class of the Target APK.
-        val targetClasses = before.filterKeys(DEX_ENTRY::matches).values
+        val targetClasses = before.filterKeys(Archives.DEX_ENTRY::matches).values
             .flatMap { dexTypes(read(target, it)) }.toSet()
         for (extension in candidate.runtimeExtensions) {
-            if (!extension.entryName.endsWith(".mre")) {
+            if (!extension.entryName.endsWith(Archives.RUNTIME_EXTENSION_SUFFIX)) {
                 findings += "Runtime Extension '${extension.entryName}' is not a .mre entry"
             }
             for (type in dexTypes(extension.dexBytes).filter { it in targetClasses }) {
@@ -254,13 +241,15 @@ class SecurityAudit : SecurityAuditGate {
 
     private fun checkNetwork(
         strings: Map<String, String>,
+        usesNetwork: Boolean,
         capabilities: DeclaredCapabilities,
         findings: MutableSet<String>,
     ): List<String> {
         val declared = capabilities.allowedNetworkHosts.mapNotNull(NetworkLiterals::declaredHost).toSet()
         val hosts = sortedSetOf<String>()
         for ((text, site) in strings) {
-            for (endpoint in NetworkLiterals.find(text)) {
+            // String resource adalah data yang bisa dipakai aplikasi sendiri sebagai host.
+            for (endpoint in NetworkLiterals.find(text, namesAllowed = !usesNetwork && site != RESOURCES)) {
                 if (endpoint.host != null && endpoint.host in declared) {
                     hosts += endpoint.host
                 } else {
@@ -271,13 +260,22 @@ class SecurityAudit : SecurityAuditGate {
         return hosts.toList()
     }
 
-    private fun checkCode(symbols: List<CodeSymbol>, capabilities: DeclaredCapabilities, findings: MutableSet<String>) {
-        for (symbol in symbols) {
+    private fun checkCode(
+        dex: DexAuditResult,
+        libraries: List<NativeLibraryChange>,
+        capabilities: DeclaredCapabilities,
+        findings: MutableSet<String>,
+    ) {
+        // Capability Manifest tidak bisa menyatakan kelas mana memakai library mana, jadi method native
+        // hanya diterima di kelas yang baru ditambahkan dan hanya bila library terdeklarasi ikut datang.
+        val bringsLibrary = libraries.any { it.change != "removed" && it.path in capabilities.allowedNativeLibraries }
+        val added = dex.addedClasses.toSet()
+        for (symbol in dex.symbols) {
             val name = CodeRisks.describe(symbol)
-            val category = CodeRisks.forbidden(symbol)
+            val category = CodeRisks.forbidden(symbol, dex.classLoaderSubclasses)
             when {
                 category != null -> findings += "Code: $category via $name in ${symbol.site}"
-                symbol.type == "native" && capabilities.allowedNativeLibraries.isEmpty() ->
+                symbol.type == "native" && !(bringsLibrary && symbol.site.substringBefore("->") in added) ->
                     findings += "Code: new native method in ${symbol.site} without a declared native library"
                 CodeRisks.isNetworkApi(symbol) && capabilities.allowedNetworkHosts.isEmpty() ->
                     findings += "Code: network API $name in ${symbol.site} without any declared host"

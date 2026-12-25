@@ -1,5 +1,6 @@
 package app.morph.patcher.doctor
 
+import app.morph.patcher.config.MorphPaths
 import app.morph.nativecore.NativeCore
 import app.morph.nativecore.NativeCoreInfo
 import app.morph.patcher.adb.Adb
@@ -193,15 +194,15 @@ class DoctorService {
                 id = "adb",
                 label = "ADB (optional)",
                 status = CheckStatus.WARN,
-                summary = "adb not found on PATH (optional for offline patching)",
+                summary = "adb ${Adb.NOT_FOUND} (optional for offline patching)",
             )
         }
     }
 
     private fun checkXdgDirectories(userHome: Path, env: Map<String, String>): DoctorCheck {
-        val configDir = resolveXdgBase(env["XDG_CONFIG_HOME"], userHome.resolve(".config")).resolve("morph")
-        val dataDir = resolveXdgBase(env["XDG_DATA_HOME"], userHome.resolve(".local/share")).resolve("morph")
-        val cacheDir = resolveXdgBase(env["XDG_CACHE_HOME"], userHome.resolve(".cache")).resolve("morph")
+        val configDir = MorphPaths.resolveConfigDir(userHome, env)
+        val dataDir = MorphPaths.resolveDataDir(userHome, env)
+        val cacheDir = MorphPaths.resolveCacheDir(userHome, env)
 
         val dirs = mapOf(
             "config" to configDir,
@@ -227,13 +228,6 @@ class DoctorService {
                 details = dirs.mapValues { it.value.toString() },
             )
         }
-    }
-
-    private fun resolveXdgBase(envValue: String?, fallback: Path): Path {
-        return envValue
-            ?.takeIf { it.isNotBlank() }
-            ?.let { Path.of(it) }
-            ?: fallback
     }
 
     private fun isDirectoryReadyOrCreatable(target: Path): Boolean {

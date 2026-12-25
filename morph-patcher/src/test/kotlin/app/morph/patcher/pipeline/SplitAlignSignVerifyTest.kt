@@ -1,5 +1,7 @@
 package app.morph.patcher.pipeline
 
+import app.morph.patcher.fixtures.rewriteApk
+import app.morph.patcher.audit.SecurityAuditReport
 import app.morph.nativecore.NativeCore
 import app.morph.patcher.keyring.TrustedKeyringStore
 import app.morph.patcher.keystore.DeviceKeystoreVault
@@ -211,7 +213,7 @@ class SplitAlignSignVerifyTest {
             inputApk = targetApk,
             outputApk = patchedApk,
             keyMaterial = keyMaterial,
-            auditMetadata = SecurityAuditMetadata(targetPackage = "com.example.single"),
+            auditMetadata = SecurityAuditMetadata(targetPackage = "com.example.single", report = SecurityAuditReport()),
             auditSidecarOutput = sidecarAudit,
         )
 
@@ -220,7 +222,7 @@ class SplitAlignSignVerifyTest {
         assertTrue(signResult.embeddedAuditReport)
         assertTrue(Files.isRegularFile(sidecarAudit))
 
-        val verifier = PatchedApkVerifier()
+        val verifier = PatchedApkVerifier(vault)
         val report = verifier.verify(patchedApk)
         assertTrue(report.valid, "Patched APK verification failed: ${report.errors}")
         assertTrue(report.signature.v2Verified)
@@ -278,7 +280,7 @@ class SplitAlignSignVerifyTest {
 
         val merger = SplitApkMerger()
         val signingService = ApkSigningService()
-        val verifier = PatchedApkVerifier()
+        val verifier = PatchedApkVerifier(vault)
 
         for (ext in listOf("apks", "apkm", "xapk")) {
             val bundlePath = tempDir.resolve("bundle.$ext")
@@ -317,7 +319,7 @@ class SplitAlignSignVerifyTest {
                 inputApk = mergedApk,
                 outputApk = patchedApk,
                 keyMaterial = keyMaterial,
-                auditMetadata = SecurityAuditMetadata(targetPackage = "com.example.splitapp"),
+                auditMetadata = SecurityAuditMetadata(targetPackage = "com.example.splitapp", report = SecurityAuditReport()),
             )
 
             val verifyReport = verifier.verify(patchedApk)
@@ -399,7 +401,7 @@ class SplitAlignSignVerifyTest {
             inputApk = targetApk,
             outputApk = patchedApk,
             keyMaterial = keyMaterial,
-            auditMetadata = SecurityAuditMetadata(targetPackage = "com.example.tamper"),
+            auditMetadata = SecurityAuditMetadata(targetPackage = "com.example.tamper", report = SecurityAuditReport()),
             auditSidecarOutput = sidecarAudit,
         )
 
@@ -408,12 +410,12 @@ class SplitAlignSignVerifyTest {
         Files.writeString(
             badSidecar,
             SecurityAuditMetadata(
-                status = "PASSED",
                 targetPackage = "com.example.tamper",
                 apkSha256 = "0".repeat(64),
+                report = SecurityAuditReport(),
             ).toJson(),
         )
-        val badAuditReport = PatchedApkVerifier().verify(patchedApk, auditReportPath = badSidecar)
+        val badAuditReport = PatchedApkVerifier(vault).verify(patchedApk, auditReportPath = badSidecar)
         assertFalse(badAuditReport.valid)
         assertFalse(badAuditReport.auditReport.valid)
 
@@ -422,9 +424,64 @@ class SplitAlignSignVerifyTest {
         raw[16_384] = (raw[16_384].toInt() xor 0xFF).toByte()
         Files.write(patchedApk, raw)
 
-        val tamperedReport = PatchedApkVerifier().verify(patchedApk)
+        val tamperedReport = PatchedApkVerifier(vault).verify(patchedApk)
         assertFalse(tamperedReport.valid)
         assertFalse(tamperedReport.signature.verified)
+    }
+
+    @Test
+    fun `verification trusts only the local vault signer and a complete signed report`(@TempDir tempDir: Path) {
+        fun vault(name: String) = DeviceKeystoreVault(dataDir = tempDir.resolve(name)).also {
+            it.init(passphrase = "gate-pass".toCharArray(), algorithm = KeyAlgorithm.EC)
+        }
+        val mine = vault("mine")
+        val key = mine.loadKeyMaterial(passphrase = "gate-pass".toCharArray())
+        val target = tempDir.resolve("target.apk")
+        buildMinimalBinaryApk(target, "com.example.gate")
+        val genuine = SecurityAuditMetadata(
+            targetPackage = "com.example.gate",
+            signerCertificateSha256 = key.certificateSha256,
+            report = SecurityAuditReport(),
+        ).toJson()
+
+        var counter = 0
+        /** Ditandatangani [key], dengan [embedded] persis sebagai laporannya. */
+        fun signed(embedded: String?): Path {
+            val name = "case-${counter++}"
+            val input = if (embedded == null) target else rewriteApk(
+                target, tempDir.resolve("$name-in.apk"),
+                mapOf(SecurityAuditMetadata.EMBEDDED_ENTRY_NAME to embedded.toByteArray()),
+            )
+            return tempDir.resolve("$name.apk").also { ApkSigningService().alignAndSignApk(input, it, key) }
+        }
+        val good = signed(genuine)
+        val accepted = PatchedApkVerifier(mine).verify(good)
+        assertTrue(accepted.valid, "${accepted.errors}")
+
+        fun refused(expected: String, apk: Path, sidecar: String? = null, verifier: PatchedApkVerifier = PatchedApkVerifier(mine)) {
+            val file = sidecar?.let { Files.writeString(tempDir.resolve("sidecar-${counter++}.json"), it) }
+            val report = verifier.verify(apk, auditReportPath = file)
+            assertFalse(report.valid, "accepted although: $expected")
+            assertTrue(report.errors.any { expected in it }, "expected '$expected' in ${report.errors}")
+        }
+        refused("does not belong to this Device Keystore Vault", good, verifier = PatchedApkVerifier(vault("other")))
+        refused("Device Keystore Vault", good, verifier = PatchedApkVerifier(DeviceKeystoreVault(tempDir.resolve("none"))))
+        refused("'report'", signed(genuine.replace(Regex("\"report\":\\{.*\\},"), "")))
+        refused("'signerCertificateSha256'", signed(genuine.replace(Regex("\"signerCertificateSha256\":\"[0-9a-f]+\","), "")))
+        refused("does not match APK signer", signed(genuine.replace(key.certificateSha256, "0".repeat(64))))
+        refused("targetPackage", signed(genuine.replace("com.example.gate", "com.example.other")))
+        refused("addedClassCount", signed(genuine.replace("\"addedClassCount\":0", "\"addedClassCount\":7")))
+        refused("Missing Security Audit metadata", signed(null))
+
+        // Sidecar hanya tambahan: tidak menggantikan laporan bertanda tangan dan tidak boleh bertentangan.
+        fun sidecar(apk: Path, json: String) =
+            json.dropLast(1) + ",\"apkSha256\":\"${app.morph.patcher.io.Digests.sha256Hex(apk)}\"}"
+        val bare = signed(null)
+        refused("Missing Security Audit metadata", bare, sidecar(bare, genuine))
+        refused(
+            "differs from the report inside the APK", good,
+            sidecar(good, genuine.replace("\"networkHosts\":[]", "\"networkHosts\":[\"evil.example\"]")),
+        )
     }
 
     companion object {

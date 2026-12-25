@@ -1,5 +1,7 @@
 package app.morph.nativecore
 
+import app.morph.patcher.bundle.SimpleJson
+import app.morph.patcher.bundle.JsonValue
 import java.io.File
 import java.nio.file.Path
 
@@ -229,159 +231,49 @@ object NativeCore {
         return NativeCoreBridge.nativeStripDexClasses(dexBytes, classDescriptors.joinToString("\n"))
     }
 
+    private class Report(private val root: JsonValue.Obj) {
+        fun long(field: String) = (root.entries[field] as? JsonValue.Num)?.asLong() ?: missing(field)
+        fun int(field: String) = (root.entries[field] as? JsonValue.Num)?.asInt() ?: missing(field)
+        fun boolean(field: String) = (root.entries[field] as? JsonValue.Bool)?.value ?: missing(field)
+        fun string(field: String) = (root.entries[field] as? JsonValue.Str)?.value ?: missing(field)
+        fun array(field: String) = (root.entries[field] as? JsonValue.Arr)?.items ?: missing(field)
+
+        private fun missing(field: String): Nothing = error("Malformed Native Core JSON: missing field '$field'")
+    }
+
+    private fun report(value: JsonValue) =
+        Report(value as? JsonValue.Obj ?: error("Malformed Native Core JSON: not an object"))
+
     private fun parseRepackSummary(json: String): RepackSummary {
+        val summary = report(SimpleJson.parse(json))
         return RepackSummary(
-            entryCount = extractJsonLong(json, "entryCount").toInt(),
-            soAlignedCount = extractJsonLong(json, "soAlignedCount").toInt(),
-            strippedSignatureEntries = extractJsonLong(json, "strippedSignatureEntries").toInt(),
-            outputSizeBytes = extractJsonLong(json, "outputSizeBytes"),
+            entryCount = summary.int("entryCount"),
+            soAlignedCount = summary.int("soAlignedCount"),
+            strippedSignatureEntries = summary.int("strippedSignatureEntries"),
+            outputSizeBytes = summary.long("outputSizeBytes"),
         )
     }
 
     private fun parseAlignmentReport(json: String): ApkAlignmentReport {
-        val aligned = extractJsonBoolean(json, "aligned")
-        val totalEntries = extractJsonLong(json, "totalEntries").toInt()
-        val uncompressedEntries = extractJsonLong(json, "uncompressedEntries").toInt()
-
-        val soArrayBody = extractJsonArrayBody(json, "soEntries")
-        val soEntries = mutableListOf<SoEntryAlignment>()
-        if (soArrayBody.isNotBlank()) {
-            val objRegex = Regex("""\{[^}]*\}""")
-            for (match in objRegex.findAll(soArrayBody)) {
-                val obj = match.value
-                soEntries += SoEntryAlignment(
-                    name = extractJsonString(obj, "name"),
-                    dataOffset = extractJsonLong(obj, "dataOffset"),
-                    sizeBytes = extractJsonLong(obj, "sizeBytes"),
-                    stored = extractJsonBoolean(obj, "stored"),
-                    aligned16k = extractJsonBoolean(obj, "aligned16k"),
-                )
-            }
-        }
-
-        val violArrayBody = extractJsonArrayBody(json, "violations")
-        val violations = parseJsonStringArray(violArrayBody)
-
+        val alignment = report(SimpleJson.parse(json))
         return ApkAlignmentReport(
-            aligned = aligned,
-            totalEntries = totalEntries,
-            uncompressedEntries = uncompressedEntries,
-            soEntries = soEntries,
-            violations = violations,
+            aligned = alignment.boolean("aligned"),
+            totalEntries = alignment.int("totalEntries"),
+            uncompressedEntries = alignment.int("uncompressedEntries"),
+            soEntries = alignment.array("soEntries").map { item ->
+                val entry = report(item)
+                SoEntryAlignment(
+                    name = entry.string("name"),
+                    dataOffset = entry.long("dataOffset"),
+                    sizeBytes = entry.long("sizeBytes"),
+                    stored = entry.boolean("stored"),
+                    aligned16k = entry.boolean("aligned16k"),
+                )
+            },
+            violations = alignment.array("violations").map {
+                (it as? JsonValue.Str)?.value ?: error("Malformed Native Core JSON: violation is not a string")
+            },
         )
-    }
-
-    private fun parseJsonStringArray(arrayBody: String): List<String> {
-        val result = mutableListOf<String>()
-        var i = 0
-        while (i < arrayBody.length) {
-            if (arrayBody[i] == '"') {
-                val (value, nextIndex) = readQuotedJsonString(arrayBody, i)
-                result.add(value)
-                i = nextIndex
-            } else {
-                i++
-            }
-        }
-        return result
-    }
-
-    private fun readQuotedJsonString(src: String, openQuoteIdx: Int): Pair<String, Int> {
-        val sb = StringBuilder()
-        var i = openQuoteIdx + 1
-        while (i < src.length) {
-            val ch = src[i]
-            if (ch == '\\' && i + 1 < src.length) {
-                when (val next = src[i + 1]) {
-                    '\\' -> sb.append('\\')
-                    '"' -> sb.append('"')
-                    'n' -> sb.append('\n')
-                    'r' -> sb.append('\r')
-                    't' -> sb.append('\t')
-                    else -> sb.append(next)
-                }
-                i += 2
-            } else if (ch == '"') {
-                return sb.toString() to (i + 1)
-            } else {
-                sb.append(ch)
-                i++
-            }
-        }
-        return sb.toString() to i
-    }
-
-    private fun extractJsonLong(json: String, field: String): Long {
-        val match = Regex(""""${Regex.escape(field)}"\s*:\s*(-?\d+)""").find(json)
-            ?: error("Malformed Native Core JSON: missing numeric field '$field' in $json")
-        return match.groupValues[1].toLong()
-    }
-
-    private fun extractJsonBoolean(json: String, field: String): Boolean {
-        val match = Regex(""""${Regex.escape(field)}"\s*:\s*(true|false)""").find(json)
-            ?: error("Malformed Native Core JSON: missing boolean field '$field' in $json")
-        return match.groupValues[1].toBooleanStrict()
-    }
-
-    private fun extractJsonString(json: String, field: String): String {
-        val keyMatch = Regex(""""${Regex.escape(field)}"\s*:\s*"""").find(json)
-            ?: error("Malformed Native Core JSON: missing string field '$field' in $json")
-        val openQuoteIdx = keyMatch.range.last
-        return readQuotedJsonString(json, openQuoteIdx).first
-    }
-
-    private fun extractJsonArrayBody(json: String, field: String): String {
-        val keyRegex = Regex(""""${Regex.escape(field)}"\s*:\s*\[""")
-        val match = keyRegex.find(json)
-            ?: error("Malformed Native Core JSON: missing array field '$field' in $json")
-        var depth = 1
-        var i = match.range.last + 1
-        val start = i
-        var inString = false
-        var escaped = false
-        while (i < json.length && depth > 0) {
-            val ch = json[i]
-            if (inString) {
-                if (escaped) {
-                    escaped = false
-                } else if (ch == '\\') {
-                    escaped = true
-                } else if (ch == '"') {
-                    inString = false
-                }
-            } else {
-                when (ch) {
-                    '"' -> inString = true
-                    '[' -> depth++
-                    ']' -> depth--
-                }
-            }
-            i++
-        }
-        return json.substring(start, (i - 1).coerceAtLeast(start))
-    }
-
-    private fun unescapeJson(value: String): String {
-        val sb = StringBuilder(value.length)
-        var i = 0
-        while (i < value.length) {
-            val ch = value[i]
-            if (ch == '\\' && i + 1 < value.length) {
-                when (val next = value[i + 1]) {
-                    '\\' -> sb.append('\\')
-                    '"' -> sb.append('"')
-                    'n' -> sb.append('\n')
-                    'r' -> sb.append('\r')
-                    't' -> sb.append('\t')
-                    else -> sb.append(next)
-                }
-                i += 2
-            } else {
-                sb.append(ch)
-                i++
-            }
-        }
-        return sb.toString()
     }
 
     @Synchronized

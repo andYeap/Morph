@@ -1,5 +1,9 @@
 package app.morph.patcher.keyring
 
+import app.morph.patcher.bundle.jsonString
+import app.morph.patcher.bundle.SimpleJson
+import app.morph.patcher.bundle.JsonValue
+import app.morph.patcher.io.Digests
 import app.morph.nativecore.NativeCore
 import app.morph.patcher.config.MorphPaths
 import java.nio.charset.StandardCharsets
@@ -8,7 +12,6 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.PosixFilePermissions
-import java.security.MessageDigest
 import java.time.Clock
 import java.time.Instant
 import java.util.UUID
@@ -37,12 +40,9 @@ class TrustedKeyringStore(
         private val ID_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
         private val HEX_64_PATTERN = Regex("^[0-9a-fA-F]{64}$")
 
-        fun sha256Hex(bytes: ByteArray): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-            return toHex(digest)
-        }
+        fun sha256Hex(bytes: ByteArray): String = Digests.sha256Hex(bytes)
 
-        fun toHex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+        fun toHex(bytes: ByteArray): String = Digests.hex(bytes)
 
         fun fromHex(hex: String): ByteArray {
             require(hex.length % 2 == 0) { "Hex string must have even length" }
@@ -201,10 +201,10 @@ class TrustedKeyringStore(
             entries.forEachIndexed { idx, entry ->
                 val comma = if (idx < entries.lastIndex) "," else ""
                 sb.appendLine(
-                    "    {\"id\":\"${escapeJson(entry.id)}\"," +
-                        "\"publicKeyHex\":\"${escapeJson(entry.publicKeyHex)}\"," +
-                        "\"fingerprintSha256\":\"${escapeJson(entry.fingerprintSha256)}\"," +
-                        "\"addedAt\":\"${escapeJson(entry.addedAt)}\"}$comma"
+                    "    {\"id\":${jsonString(entry.id)}," +
+                        "\"publicKeyHex\":${jsonString(entry.publicKeyHex)}," +
+                        "\"fingerprintSha256\":${jsonString(entry.fingerprintSha256)}," +
+                        "\"addedAt\":${jsonString(entry.addedAt)}}$comma"
                 )
             }
             sb.append("  ")
@@ -214,32 +214,19 @@ class TrustedKeyringStore(
         return sb.toString()
     }
 
+    /** File rusak adalah error: bila dibaca kosong, penulisan berikutnya membuang semua kunci. */
     private fun parseKeyringJson(json: String): List<TrustedKeyEntry> {
-        val entryRegex = Regex(
-            """\{\s*"id"\s*:\s*"([^"]+)"\s*,\s*"publicKeyHex"\s*:\s*"([^"]+)"\s*,\s*"fingerprintSha256"\s*:\s*"([^"]+)"\s*,\s*"addedAt"\s*:\s*"([^"]+)"\s*\}"""
-        )
-        return entryRegex.findAll(json).map { match ->
+        fun broken(): Nothing = throw IllegalArgumentException("Trusted Keyring file is damaged: $keyringFile")
+        val keys = (SimpleJson.parse(json) as? JsonValue.Obj)?.entries?.get("keys") as? JsonValue.Arr ?: broken()
+        return keys.items.map { item ->
+            val entry = item as? JsonValue.Obj ?: broken()
+            fun text(field: String) = (entry.entries[field] as? JsonValue.Str)?.value ?: broken()
             TrustedKeyEntry(
-                id = match.groupValues[1],
-                publicKeyHex = match.groupValues[2],
-                fingerprintSha256 = match.groupValues[3],
-                addedAt = match.groupValues[4],
+                id = text("id"),
+                publicKeyHex = text("publicKeyHex"),
+                fingerprintSha256 = text("fingerprintSha256"),
+                addedAt = text("addedAt"),
             )
-        }.toList()
-    }
-
-    private fun escapeJson(value: String): String {
-        return buildString(value.length) {
-            for (ch in value) {
-                when (ch) {
-                    '\\' -> append("\\\\")
-                    '"' -> append("\\\"")
-                    '\n' -> append("\\n")
-                    '\r' -> append("\\r")
-                    '\t' -> append("\\t")
-                    else -> append(ch)
-                }
-            }
         }
     }
 }

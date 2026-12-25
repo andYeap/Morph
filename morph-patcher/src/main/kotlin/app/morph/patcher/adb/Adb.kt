@@ -12,6 +12,9 @@ object Adb {
     const val DEFAULT_SERVER_PORT: Int = 5037
     private val EXECUTABLE_NAMES = listOf("adb", "adb.exe")
 
+    /** Kalimat untuk hasil [locate] yang kosong. */
+    const val NOT_FOUND: String = "not found on PATH or under ANDROID_HOME/platform-tools"
+
     /** `PATH` first, then `platform-tools` of `ANDROID_HOME` or `ANDROID_SDK_ROOT`. */
     fun locate(env: Map<String, String>): File? {
         val directories = env["PATH"].orEmpty().split(File.pathSeparatorChar).filter { it.isNotBlank() }.map(::File) +

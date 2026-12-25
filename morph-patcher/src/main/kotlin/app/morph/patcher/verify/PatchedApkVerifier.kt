@@ -1,7 +1,12 @@
 package app.morph.patcher.verify
 
+import app.morph.patcher.io.Digests
 import app.morph.nativecore.ApkAlignmentReport
 import app.morph.nativecore.NativeCore
+import app.morph.patcher.apk.AndroidBinaryXmlParser
+import app.morph.patcher.audit.AuditStatus
+import app.morph.patcher.io.Archives
+import app.morph.patcher.keystore.DeviceKeystoreVault
 import app.morph.patcher.keyring.TrustedKeyringStore
 import app.morph.patcher.keystore.PublicTestKeyGuard
 import app.morph.patcher.keystore.PublicTestKeyRejectedException
@@ -41,29 +46,39 @@ data class PatchedApkVerificationReport(
     val errors: List<String>,
 )
 
-class PatchedApkVerifier {
+/**
+ * Pemeriksaan Patched APK yang fail-closed. APK wajib ditandatangani sertifikat [vault] dan membawa
+ * laporan Security Audit lengkap yang ikut ditandatangani. Tidak ada flag yang melonggarkannya.
+ */
+class PatchedApkVerifier(private val vault: DeviceKeystoreVault) {
+    private companion object {
+        const val MAX_REPORT_BYTES = 8L * 1024 * 1024
+        const val MAX_MANIFEST_BYTES = 4L * 1024 * 1024
+    }
+
+    /** [auditReportPath] menambah pemeriksaan laporan sidecar; laporan di dalam APK selalu wajib. */
     fun verify(
         apkPath: Path,
         auditReportPath: Path? = null,
-        requireAuditReport: Boolean = true,
         minSdkVersion: Int = ApkSigningService.DEFAULT_MIN_SDK_VERSION,
     ): PatchedApkVerificationReport {
         val normalizedApk = apkPath.toAbsolutePath().normalize()
         require(Files.isRegularFile(normalizedApk)) { "APK file not found: $normalizedApk" }
 
-        val apkSha256 = ApkSigningService.sha256FileHex(normalizedApk)
+        val apkSha256 = Digests.sha256Hex(normalizedApk)
         val sigResult = verifySignature(normalizedApk, minSdkVersion)
+        val signerErrors = verifySigner(sigResult.signerCertificatesSha256)
         val alignmentReport = NativeCore.verifyApkAlignment(normalizedApk)
         val auditResult = verifyAuditReport(
             apkPath = normalizedApk,
             apkSha256 = apkSha256,
             signerCerts = sigResult.signerCertificatesSha256,
             sidecarPath = auditReportPath,
-            requireAuditReport = requireAuditReport,
         )
 
         val allErrors = mutableListOf<String>()
         allErrors += sigResult.errors
+        allErrors += signerErrors
         allErrors += alignmentReport.violations
         allErrors += auditResult.errors
 
@@ -84,6 +99,16 @@ class PatchedApkVerifier {
             auditReport = auditResult,
             errors = allErrors,
         )
+    }
+
+    private fun verifySigner(signerCerts: List<String>): List<String> {
+        val expected = try {
+            vault.info().certificateSha256
+        } catch (e: Exception) {
+            return listOf("Cannot check the APK signer against the local Device Keystore Vault: ${e.message}")
+        }
+        if (signerCerts.size == 1 && signerCerts.single().equals(expected, ignoreCase = true)) return emptyList()
+        return listOf("APK signer does not belong to this Device Keystore Vault (expected certificate $expected)")
     }
 
     private fun verifySignature(apkPath: Path, minSdkVersion: Int): SignatureVerificationResult {
@@ -149,73 +174,61 @@ class PatchedApkVerifier {
         apkSha256: String,
         signerCerts: List<String>,
         sidecarPath: Path?,
-        requireAuditReport: Boolean,
     ): AuditReportVerificationResult {
-        val errors = mutableListOf<String>()
-        val (source, rawJson) = if (sidecarPath != null) {
-            val normalizedSidecar = sidecarPath.toAbsolutePath().normalize()
-            if (!Files.isRegularFile(normalizedSidecar)) {
-                return AuditReportVerificationResult(
-                    present = false,
-                    valid = false,
-                    source = "sidecar",
-                    metadata = null,
-                    errors = listOf("Sidecar Security Audit report not found: $normalizedSidecar"),
-                )
-            }
-            "sidecar" to Files.readString(normalizedSidecar, StandardCharsets.UTF_8)
-        } else {
-            val embedded = readEmbeddedAuditReport(apkPath)
-            if (embedded == null) {
-                val missingErrors = if (requireAuditReport) {
-                    listOf(
-                        "Missing Security Audit metadata (${SecurityAuditMetadata.EMBEDDED_ENTRY_NAME} not embedded and --audit-report not provided)"
-                    )
-                } else {
-                    emptyList()
-                }
-                return AuditReportVerificationResult(
-                    present = false,
-                    valid = !requireAuditReport,
-                    source = null,
-                    metadata = null,
-                    errors = missingErrors,
-                )
-            }
-            "embedded" to embedded
-        }
+        val source = if (sidecarPath == null) "embedded" else "sidecar"
+        fun failed(present: Boolean, error: String) =
+            AuditReportVerificationResult(present, valid = false, source = source, metadata = null, errors = listOf(error))
 
-        val parsed = try {
-            SecurityAuditMetadata.parseJson(rawJson)
+        val embedded = try {
+            val json = readEntry(apkPath, SecurityAuditMetadata.EMBEDDED_ENTRY_NAME, MAX_REPORT_BYTES)
+                ?: return failed(
+                    false,
+                    "Missing Security Audit metadata: ${SecurityAuditMetadata.EMBEDDED_ENTRY_NAME} is not in the APK",
+                )
+            SecurityAuditMetadata.parseJson(json.toString(StandardCharsets.UTF_8))
         } catch (e: Exception) {
-            return AuditReportVerificationResult(
-                present = true,
-                valid = false,
-                source = source,
-                metadata = null,
-                errors = listOf("Invalid Security Audit metadata ($source): ${e.message}"),
-            )
+            return failed(true, "Invalid Security Audit metadata (embedded): ${e.message}")
         }
 
-        if (parsed.schemaVersion != 1) {
-            errors += "Unsupported Security Audit schemaVersion: ${parsed.schemaVersion}"
+        val errors = mutableListOf<String>()
+        if (embedded.schemaVersion != 1) {
+            errors += "Unsupported Security Audit schemaVersion: ${embedded.schemaVersion}"
         }
-        if (parsed.status != "PASSED") {
-            errors += "Security Audit status is '${parsed.status}', expected 'PASSED'"
+        if (embedded.status != AuditStatus.PASSED) {
+            errors += "Security Audit status is '${embedded.status}', expected 'PASSED'"
         }
-        if (parsed.targetPackage.isBlank()) {
-            errors += "Security Audit metadata has empty targetPackage"
+        val apkPackage = try {
+            readEntry(apkPath, "AndroidManifest.xml", MAX_MANIFEST_BYTES)
+                ?.let { AndroidBinaryXmlParser.parseManifest(it).packageName }
+        } catch (e: Exception) {
+            null
         }
-        if (parsed.signerCertificateSha256 != null && signerCerts.isNotEmpty()) {
-            if (parsed.signerCertificateSha256.lowercase() !in signerCerts.map { it.lowercase() }) {
-                errors += "Security Audit signerCertificateSha256 (${parsed.signerCertificateSha256}) does not match APK signer"
+        if (apkPackage == null || embedded.targetPackage != apkPackage) {
+            errors += "Security Audit targetPackage '${embedded.targetPackage}' does not match the APK package '$apkPackage'"
+        }
+        val signer = embedded.signerCertificateSha256.orEmpty()
+        if (signerCerts.none { it.equals(signer, ignoreCase = true) }) {
+            errors += "Security Audit signerCertificateSha256 ($signer) does not match APK signer"
+        }
+
+        if (sidecarPath != null) {
+            val normalized = sidecarPath.toAbsolutePath().normalize()
+            if (!Files.isRegularFile(normalized)) {
+                return failed(false, "Sidecar Security Audit report not found: $normalized")
             }
-        }
-        if (source == "sidecar") {
-            if (parsed.apkSha256.isNullOrBlank()) {
-                errors += "Sidecar Security Audit report must include apkSha256 for integrity binding"
-            } else if (!parsed.apkSha256.equals(apkSha256, ignoreCase = true)) {
-                errors += "Sidecar Security Audit apkSha256 (${parsed.apkSha256}) does not match APK SHA-256 ($apkSha256)"
+            val sidecar = try {
+                val json = Files.newInputStream(normalized).use {
+                    Archives.readBounded(it, MAX_REPORT_BYTES, "Sidecar report")
+                }
+                SecurityAuditMetadata.parseJson(json.toString(StandardCharsets.UTF_8))
+            } catch (e: Exception) {
+                return failed(true, "Invalid Security Audit metadata (sidecar): ${e.message}")
+            }
+            if (!apkSha256.equals(sidecar.apkSha256, ignoreCase = true)) {
+                errors += "Sidecar Security Audit apkSha256 (${sidecar.apkSha256}) does not match APK SHA-256 ($apkSha256)"
+            }
+            if (sidecar.copy(apkSha256 = embedded.apkSha256) != embedded) {
+                errors += "Sidecar Security Audit report differs from the report inside the APK"
             }
         }
 
@@ -223,15 +236,11 @@ class PatchedApkVerifier {
             present = true,
             valid = errors.isEmpty(),
             source = source,
-            metadata = parsed,
+            metadata = embedded,
             errors = errors,
         )
     }
 
-    private fun readEmbeddedAuditReport(apkPath: Path): String? {
-        ZipFile(apkPath.toFile()).use { zip ->
-            val entry = zip.getEntry(SecurityAuditMetadata.EMBEDDED_ENTRY_NAME) ?: return null
-            return zip.getInputStream(entry).use { it.readBytes().toString(StandardCharsets.UTF_8) }
-        }
-    }
+    private fun readEntry(apkPath: Path, name: String, maxBytes: Long): ByteArray? =
+        ZipFile(apkPath.toFile()).use { zip -> zip.getEntry(name)?.let { Archives.readEntry(zip, it, maxBytes) } }
 }

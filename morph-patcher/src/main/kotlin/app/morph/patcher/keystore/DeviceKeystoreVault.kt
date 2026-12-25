@@ -1,5 +1,8 @@
 package app.morph.patcher.keystore
 
+import app.morph.patcher.bundle.jsonString
+import app.morph.patcher.bundle.SimpleJson
+import app.morph.patcher.bundle.JsonValue
 import app.morph.nativecore.NativeCore
 import app.morph.patcher.config.MorphPaths
 import app.morph.patcher.keyring.TrustedKeyringStore
@@ -342,13 +345,13 @@ class DeviceKeystoreVault(
     }
 
     private fun parseAndValidatePayload(plaintext: ByteArray): DecryptedKeyMaterial {
-        val json = String(plaintext, StandardCharsets.UTF_8)
-        val installationId = extractJsonString(json, "installationId")
-        val alias = extractJsonString(json, "alias")
-        val algorithm = KeyAlgorithm.parse(extractJsonString(json, "algorithm"))
-        val createdAt = extractJsonString(json, "createdAt")
-        val privateKeyB64 = extractJsonString(json, "privateKeyPkcs8Base64")
-        val certB64 = extractJsonString(json, "certificateX509Base64")
+        val field = jsonFields(String(plaintext, StandardCharsets.UTF_8))
+        val installationId = field("installationId")
+        val alias = field("alias")
+        val algorithm = KeyAlgorithm.parse(field("algorithm"))
+        val createdAt = field("createdAt")
+        val privateKeyB64 = field("privateKeyPkcs8Base64")
+        val certB64 = field("certificateX509Base64")
 
         val privateKeyBytes = Base64.getDecoder().decode(privateKeyB64)
         val certBytes = Base64.getDecoder().decode(certB64)
@@ -398,12 +401,12 @@ class DeviceKeystoreVault(
         val json = buildString {
             appendLine("{")
             appendLine("  \"version\": 1,")
-            appendLine("  \"installationId\": \"${escapeJson(info.installationId)}\",")
-            appendLine("  \"alias\": \"${escapeJson(info.alias)}\",")
-            appendLine("  \"algorithm\": \"${escapeJson(info.algorithm)}\",")
-            appendLine("  \"subject\": \"${escapeJson(info.subject)}\",")
-            appendLine("  \"certificateSha256\": \"${escapeJson(info.certificateSha256)}\",")
-            appendLine("  \"createdAt\": \"${escapeJson(info.createdAt)}\"")
+            appendLine("  \"installationId\": ${jsonString(info.installationId)},")
+            appendLine("  \"alias\": ${jsonString(info.alias)},")
+            appendLine("  \"algorithm\": ${jsonString(info.algorithm)},")
+            appendLine("  \"subject\": ${jsonString(info.subject)},")
+            appendLine("  \"certificateSha256\": ${jsonString(info.certificateSha256)},")
+            appendLine("  \"createdAt\": ${jsonString(info.createdAt)}")
             appendLine("}")
         }
         val tmp = keystoreDir.resolve(".device-keystore-meta-${UUID.randomUUID()}.tmp")
@@ -417,14 +420,15 @@ class DeviceKeystoreVault(
     }
 
     private fun parsePublicMetadata(json: String, resolvedVaultPath: Path): KeystoreInfo {
+        val field = jsonFields(json)
         return KeystoreInfo(
             vaultPath = resolvedVaultPath,
-            installationId = extractJsonString(json, "installationId"),
-            alias = extractJsonString(json, "alias"),
-            algorithm = extractJsonString(json, "algorithm"),
-            subject = extractJsonString(json, "subject"),
-            certificateSha256 = extractJsonString(json, "certificateSha256"),
-            createdAt = extractJsonString(json, "createdAt"),
+            installationId = field("installationId"),
+            alias = field("alias"),
+            algorithm = field("algorithm"),
+            subject = field("subject"),
+            certificateSha256 = field("certificateSha256"),
+            createdAt = field("createdAt"),
             permissions0600 = hasStrict0600Permissions(resolvedVaultPath),
         )
     }
@@ -442,10 +446,10 @@ class DeviceKeystoreVault(
             buildString {
                 append("{")
                 append("\"version\":1,")
-                append("\"installationId\":\"${escapeJson(installationId)}\",")
-                append("\"alias\":\"${escapeJson(alias)}\",")
-                append("\"algorithm\":\"${escapeJson(algorithm.name)}\",")
-                append("\"createdAt\":\"${escapeJson(createdAt)}\",")
+                append("\"installationId\":${jsonString(installationId)},")
+                append("\"alias\":${jsonString(alias)},")
+                append("\"algorithm\":${jsonString(algorithm.name)},")
+                append("\"createdAt\":${jsonString(createdAt)},")
                 append("\"privateKeyPkcs8Base64\":\"${encoder.encodeToString(privateKeyPkcs8)}\",")
                 append("\"certificateX509Base64\":\"${encoder.encodeToString(certificateDer)}\"")
                 append("}")
@@ -455,69 +459,16 @@ class DeviceKeystoreVault(
         }
     }
 
-    private fun extractJsonString(json: String, field: String): String {
-        val keyMatch = Regex(""""${Regex.escape(field)}"\s*:\s*"""").find(json)
-            ?: throw SecurityException("Malformed vault payload: missing field '$field'")
-        val sb = StringBuilder()
-        var i = keyMatch.range.last + 1
-        while (i < json.length) {
-            val ch = json[i]
-            if (ch == '\\' && i + 1 < json.length) {
-                when (val next = json[i + 1]) {
-                    '\\' -> sb.append('\\')
-                    '"' -> sb.append('"')
-                    'n' -> sb.append('\n')
-                    'r' -> sb.append('\r')
-                    't' -> sb.append('\t')
-                    else -> sb.append(next)
-                }
-                i += 2
-            } else if (ch == '"') {
-                return sb.toString()
-            } else {
-                sb.append(ch)
-                i++
-            }
+    private fun jsonFields(json: String): (String) -> String {
+        val root = try {
+            SimpleJson.parse(json) as? JsonValue.Obj
+        } catch (e: IllegalArgumentException) {
+            null
+        } ?: throw SecurityException("Malformed vault payload: not a JSON object")
+        return { field ->
+            (root.entries[field] as? JsonValue.Str)?.value
+                ?: throw SecurityException("Malformed vault payload: missing field '$field'")
         }
-        throw SecurityException("Malformed vault payload: unterminated string for field '$field'")
-    }
-
-    private fun escapeJson(value: String): String {
-        return buildString(value.length) {
-            for (ch in value) {
-                when (ch) {
-                    '\\' -> append("\\\\")
-                    '"' -> append("\\\"")
-                    '\n' -> append("\\n")
-                    '\r' -> append("\\r")
-                    '\t' -> append("\\t")
-                    else -> append(ch)
-                }
-            }
-        }
-    }
-
-    private fun unescapeJson(value: String): String {
-        val sb = StringBuilder(value.length)
-        var i = 0
-        while (i < value.length) {
-            val ch = value[i]
-            if (ch == '\\' && i + 1 < value.length) {
-                when (val next = value[i + 1]) {
-                    '\\' -> sb.append('\\')
-                    '"' -> sb.append('"')
-                    'n' -> sb.append('\n')
-                    'r' -> sb.append('\r')
-                    't' -> sb.append('\t')
-                    else -> sb.append(next)
-                }
-                i += 2
-            } else {
-                sb.append(ch)
-                i++
-            }
-        }
-        return sb.toString()
     }
 
     private fun hasStrict0600Permissions(path: Path): Boolean {

@@ -69,4 +69,22 @@ class TrustedKeyringStoreTest {
         // Removing missing key fails
         assertThrows<NoSuchElementException> { store.remove("non-existent") }
     }
+
+    @Test
+    fun `reads any valid JSON layout of the keyring and refuses a broken one`(@TempDir tempDir: Path) {
+        val store = TrustedKeyringStore(configDir = tempDir)
+        val entry = store.keygen("maintainer").entry
+        Files.writeString(
+            store.keyringFile,
+            """
+            {"keys":[{"addedAt":"${entry.addedAt}","id":"maintainer","note":"hand edited",
+              "fingerprintSha256":"${entry.fingerprintSha256}","publicKeyHex":"${entry.publicKeyHex}"}],"version":1}
+            """.trimIndent(),
+        )
+        assertEquals(listOf(entry), store.list())
+
+        // Keyring rusak yang dibaca kosong akan membuat penulisan berikutnya membuang semua kunci.
+        Files.writeString(store.keyringFile, "{\"keys\":[{\"id\":\"maintainer\"")
+        assertThrows<IllegalArgumentException> { store.list() }
+    }
 }

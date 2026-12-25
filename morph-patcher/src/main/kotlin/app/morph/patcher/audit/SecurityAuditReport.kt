@@ -1,6 +1,10 @@
 package app.morph.patcher.audit
 
+import app.morph.patcher.bundle.jsonString
 import app.morph.patcher.bundle.JsonValue
+
+/** Putusan di laporan Security Audit. Hanya [PASSED] yang pernah ditandatangani ke Patched APK. */
+enum class AuditStatus { PASSED, FAILED }
 
 data class NativeLibraryChange(val path: String, val change: String, val sha256: String)
 
@@ -51,7 +55,7 @@ data class SecurityAuditReport(
             fun text(value: JsonValue?) = (value as? JsonValue.Str)?.value
                 ?: throw IllegalArgumentException("Malformed Security Audit report: expected a string")
             fun strings(field: String) = items(obj, field).map(::text)
-            return SecurityAuditReport(
+            val report = SecurityAuditReport(
                 permissionsAdded = strings("permissionsAdded"),
                 componentsAdded = strings("componentsAdded"),
                 nativeLibraryChanges = items(obj, "nativeLibraryChanges").map {
@@ -65,23 +69,13 @@ data class SecurityAuditReport(
                 modifiedClasses = strings("modifiedClasses"),
                 networkHosts = strings("networkHosts"),
             )
+            require((obj.entries["addedClassCount"] as? JsonValue.Num)?.asInt() == report.addedClasses.size) {
+                "Malformed Security Audit report: addedClassCount does not match addedClasses"
+            }
+            require(strings("addedClassPackages") == report.addedClassPackages) {
+                "Malformed Security Audit report: addedClassPackages does not match addedClasses"
+            }
+            return report
         }
     }
-}
-
-/** JSON string literal with every control character escaped; audit data comes from untrusted files. */
-fun jsonString(value: String): String = buildString(value.length + 2) {
-    append('"')
-    for (ch in value) {
-        when {
-            ch == '\\' -> append("\\\\")
-            ch == '"' -> append("\\\"")
-            ch == '\n' -> append("\\n")
-            ch == '\r' -> append("\\r")
-            ch == '\t' -> append("\\t")
-            ch.code < 0x20 || ch.code in 0x7f..0x9f -> append("\\u%04x".format(ch.code))
-            else -> append(ch)
-        }
-    }
-    append('"')
 }

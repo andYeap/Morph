@@ -1,18 +1,20 @@
 package app.morph.cli
 
+import app.morph.patcher.fixtures.TARGET_PACKAGE
+import app.morph.patcher.fixtures.DUMMY_SO
+import app.morph.patcher.fixtures.TargetApkSpec
+import app.morph.patcher.fixtures.DeveloperSigner
+import app.morph.patcher.audit.SecurityAuditReport
 import app.morph.patcher.keystore.DeviceKeystoreVault
 import app.morph.patcher.keystore.KeyAlgorithm
 import app.morph.patcher.signing.ApkSigningService
 import app.morph.patcher.signing.SecurityAuditMetadata
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
-import java.io.BufferedOutputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
@@ -70,17 +72,9 @@ class VerifyCliE2eTest {
         val keyMaterial = vault.loadKeyMaterial(passphrase = pass)
 
         val inputApk = tempDir.resolve("raw.apk")
-        ZipOutputStream(BufferedOutputStream(Files.newOutputStream(inputApk))).use { zos ->
-            zos.putNextEntry(ZipEntry("AndroidManifest.xml"))
-            zos.write("<manifest package=\"com.example.cliverify\"/>".toByteArray(StandardCharsets.UTF_8))
-            zos.closeEntry()
-            zos.putNextEntry(ZipEntry("classes.dex"))
-            zos.write("dex\n035\u0000".toByteArray(StandardCharsets.US_ASCII) + ByteArray(64))
-            zos.closeEntry()
-            zos.putNextEntry(ZipEntry("lib/arm64-v8a/libverify.so"))
-            zos.write(byteArrayOf(0x7f, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()) + ByteArray(60))
-            zos.closeEntry()
-        }
+        // Manifest biner sungguhan: verify membandingkan paketnya dengan laporan Security Audit.
+        TargetApkSpec(extraEntries = mapOf("lib/arm64-v8a/libverify.so" to DUMMY_SO))
+            .writeTo(inputApk, DeveloperSigner())
 
         val patchedApk = tempDir.resolve("patched.apk")
         val sidecarAudit = tempDir.resolve("patched.audit.json")
@@ -88,7 +82,7 @@ class VerifyCliE2eTest {
             inputApk = inputApk,
             outputApk = patchedApk,
             keyMaterial = keyMaterial,
-            auditMetadata = SecurityAuditMetadata(targetPackage = "com.example.cliverify"),
+            auditMetadata = SecurityAuditMetadata(targetPackage = TARGET_PACKAGE, report = SecurityAuditReport()),
             auditSidecarOutput = sidecarAudit,
         )
 
@@ -114,6 +108,13 @@ class VerifyCliE2eTest {
         )
         assertEquals(0, verifySidecar.exitCode, "morph-cli verify --audit-report failed:\n${verifySidecar.output}")
         assertTrue(verifySidecar.output.contains("\"source\":\"sidecar\""), verifySidecar.output)
+
+        // Vault instalasi lain tidak menerima APK ini.
+        val elsewhere = tempDir.resolve("other-data")
+        DeviceKeystoreVault(dataDir = elsewhere.resolve("morph")).init(passphrase = pass, algorithm = KeyAlgorithm.EC)
+        val foreign = runCli(xdgConfig, elsewhere, "verify", patchedApk.toString())
+        assertNotEquals(0, foreign.exitCode, foreign.output)
+        assertTrue("does not belong to this Device Keystore Vault" in foreign.output, foreign.output)
 
         // 3. Unaligned unsigned APK fails with non-zero exit code
         val verifyRaw = runCli(xdgConfig, xdgData, "verify", inputApk.toString(), "--json")

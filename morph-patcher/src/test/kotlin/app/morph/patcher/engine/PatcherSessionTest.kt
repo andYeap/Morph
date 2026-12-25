@@ -1,5 +1,8 @@
 package app.morph.patcher.engine
 
+import app.morph.patcher.audit.AuditStatus
+import app.morph.patcher.audit.SecurityAuditReport
+import app.morph.patcher.fixtures.patchClassesDex
 import app.morph.nativecore.NativeCore
 import app.morph.patcher.audit.SecurityAudit
 import app.morph.patcher.apk.SourceCertificatePinMismatchException
@@ -70,6 +73,8 @@ class PatcherSessionTest {
     private lateinit var secretSeed: ByteArray
     private lateinit var vaultKey: DecryptedKeyMaterial
     private lateinit var targetApk: Path
+
+    private fun verifier() = PatchedApkVerifier(DeviceKeystoreVault(dataDir = dir.resolve("data")))
 
     private val unlock = PatchBundleSpec(
         patchClasses = classBytes(UnlockPremiumPatch::class, FixturePatch::class),
@@ -160,7 +165,7 @@ class PatcherSessionTest {
         assertEquals("app.morph.patched", metaData.searchAttributeByResourceId(0x01010003).valueAsString)
         assertEquals("yes", metaData.searchAttributeByResourceId(0x01010024).valueAsString)
 
-        val verified = PatchedApkVerifier().verify(result.outputApk)
+        val verified = verifier().verify(result.outputApk)
         assertTrue(verified.signature.verified && verified.signature.v2Verified && verified.signature.v3Verified)
         assertTrue(verified.alignment.aligned)
         assertEquals(0L, verified.alignment.soEntries.single().dataOffset % 16_384)
@@ -295,7 +300,7 @@ class PatcherSessionTest {
             seen = candidate
             assertEquals(1, checkLiteral(readApkClasses(readZip(candidate.candidateApk)).single { it.type == PREMIUM_CLASS }))
             assertEquals(0, readApkClasses(readZip(candidate.targetApk)).count { it.type == EXTENSION_CLASS })
-            assertFalse(PatchedApkVerifier().verify(candidate.candidateApk).signature.verified)
+            assertFalse(verifier().verify(candidate.candidateApk).signature.verified)
             assertContentEquals(extensionDex, candidate.runtimeExtensions.single().dexBytes)
             SecurityAuditVerdict.Rejected(listOf("READ_SMS"))
         }
@@ -313,11 +318,15 @@ class PatcherSessionTest {
 
         val report = dir.resolve("unsigned-audit.json")
         val result = run(base.copy(allowUnsignedBundle = true, auditSidecarOutput = report)) {
-            SecurityAuditVerdict.Approved(SecurityAuditMetadata(targetPackage = "spoofed", unsignedBundle = false))
+            SecurityAuditVerdict.Approved(
+                SecurityAuditMetadata(
+                    targetPackage = "spoofed", unsignedBundle = false, report = SecurityAuditReport(),
+                )
+            )
         }
         assertTrue(result.unsignedBundle)
         assertContains(Files.readString(report), "\"unsigned\":true")
-        val verified = PatchedApkVerifier().verify(result.outputApk)
+        val verified = verifier().verify(result.outputApk)
         assertTrue(verified.valid, "${verified.errors}")
         assertEquals(true, verified.auditReport.metadata?.unsignedBundle)
         assertEquals(TARGET_PACKAGE, verified.auditReport.metadata?.targetPackage)
@@ -328,13 +337,13 @@ class PatcherSessionTest {
         val spec = unlock.copy(runtimeExtensions = mapOf("extensions/helper.mre" to extensionDex))
         val report = dir.resolve("approved-audit.json")
         val result = run(request("approved", spec).copy(auditSidecarOutput = report))
-        assertEquals("PASSED", result.auditStatus)
-        val verified = PatchedApkVerifier().verify(result.outputApk)
+        assertEquals(AuditStatus.PASSED, result.auditStatus)
+        val verified = verifier().verify(result.outputApk)
         assertTrue(verified.valid, "${verified.errors}")
         val audit = verified.auditReport.metadata?.report
         assertEquals(listOf("com.example.extension.Helper"), audit?.addedClasses)
         assertEquals(listOf("a.b"), audit?.modifiedClasses)
-        assertEquals(audit, PatchedApkVerifier().verify(result.outputApk, report).auditReport.metadata?.report)
+        assertEquals(audit, verifier().verify(result.outputApk, report).auditReport.metadata?.report)
     }
 
     @Test
@@ -382,13 +391,37 @@ class PatcherSessionTest {
     @Test
     fun `bytecode in the Patch Bundle reaches the Patched APK only as a declared mre`() {
         val dex = extensionDex(constString("https://evil.example"), descriptor = "Lcom/example/extension/Smuggled;")
-        val extras = mapOf("classes.dex" to dex, "payload.dex" to dex, "lib/arm64-v8a/libevil.so" to DUMMY_SO)
-        val result = run(request("bundle-extras", unlock.copy(undeclaredEntries = extras)))
+        val extras = mapOf("payload.dex" to dex, "lib/arm64-v8a/libevil.so" to DUMMY_SO)
+        val smuggled = readDexClasses(dex)
+        val result = run(request("bundle-extras", unlock.copy(undeclaredEntries = extras, extraDexClasses = smuggled)))
         val entries = readZip(result.outputApk)
         assertTrue(readApkClasses(entries).none { it.type == "Lcom/example/extension/Smuggled;" })
         assertFalse("payload.dex" in entries || "lib/arm64-v8a/libevil.so" in entries)
 
-        assertBlocked<SecurityException>(request("bundle-dex-as-mre", unlock.copy(runtimeExtensions = mapOf("classes.dex" to dex))))
+        val asMre = mapOf("classes.dex" to patchClassesDex(unlock.patchClasses.keys, smuggled))
+        val refused = assertBlocked<SecurityException>(request("bundle-dex-as-mre", unlock.copy(runtimeExtensions = asMre)))
+        assertContains(refused.message.orEmpty(), "must be a .mre entry")
+    }
+
+    @Test
+    fun `a bundle that needs a newer Patcher Engine is not run`() {
+        for (version in listOf("0.1.1", "1.0.0", "0.10.0")) {
+            val error = assertBlocked<SecurityException>(
+                request("engine-$version", noop.copy(minPatcherEngineVersion = version)),
+            )
+            assertContains(error.message.orEmpty(), "requires Patcher Engine $version")
+        }
+    }
+
+    @Test
+    fun `the patch class index must name exactly the Patch classes of the bundle`() {
+        val extra = classBytes(NoopPatch::class, UnlockPremiumPatch::class, FixturePatch::class)
+        val partial = noop.copy(
+            patchClasses = extra,
+            undeclaredEntries = mapOf("patches.idx" to "fixture.patches.NoopPatch\n".toByteArray()),
+        )
+        val error = assertBlocked<SecurityException>(request("index-partial", partial))
+        assertContains(error.message.orEmpty(), "patch class index")
     }
 
     @Test

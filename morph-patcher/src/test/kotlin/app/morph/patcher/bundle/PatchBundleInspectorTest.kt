@@ -1,5 +1,6 @@
 package app.morph.patcher.bundle
 
+import app.morph.patcher.fixtures.patchClassesDex
 import app.morph.patcher.keyring.TrustedKeyringStore
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -23,6 +24,7 @@ class PatchBundleInspectorTest {
           "bundleId": "app.morph.privacy.bundle",
           "bundleName": "Morph Privacy Core",
           "version": "1.0.0",
+          "minPatcherEngineVersion": "0.1.0",
           "targetPackages": [
             {
               "packageName": "com.example.target",
@@ -51,6 +53,14 @@ class PatchBundleInspectorTest {
         }
     """.trimIndent()
 
+    private val patchClass = "com.example.patches.StripTrackers"
+
+    private val payload = mapOf(
+        "com/example/patches/StripTrackers.class" to byteArrayOf(1),
+        "classes.dex" to patchClassesDex(listOf(patchClass)),
+        "patches.idx" to "$patchClass\n".toByteArray(),
+    )
+
     private fun writeZip(path: Path, entries: Map<String, ByteArray>, compressionLevel: Int = Deflater.DEFAULT_COMPRESSION) {
         ZipOutputStream(Files.newOutputStream(path)).use { zos ->
             zos.setLevel(compressionLevel)
@@ -73,7 +83,7 @@ class PatchBundleInspectorTest {
         val bundlePath = tempDir.resolve("privacy-core.mrp")
         writeZip(
             bundlePath,
-            mapOf(
+            payload + mapOf(
                 "manifest.json" to sampleManifestJson.toByteArray(StandardCharsets.UTF_8),
                 "extensions/privacy-guard.mre" to "fake-dex-placeholder".toByteArray(StandardCharsets.UTF_8),
             ),
@@ -110,7 +120,7 @@ class PatchBundleInspectorTest {
         val bundlePath = tempDir.resolve("unsigned.mrp")
         writeZip(
             bundlePath,
-            mapOf(
+            payload + mapOf(
                 "manifest.json" to sampleManifestJson.toByteArray(StandardCharsets.UTF_8),
                 "extensions/privacy-guard.mre" to "fake-dex".toByteArray(StandardCharsets.UTF_8),
             ),
@@ -133,7 +143,7 @@ class PatchBundleInspectorTest {
         val zipSlipPath = tempDir.resolve("zipslip.mrp")
         writeZip(
             zipSlipPath,
-            mapOf(
+            payload + mapOf(
                 "manifest.json" to sampleManifestJson.toByteArray(StandardCharsets.UTF_8),
                 "../evil.dex" to "malicious".toByteArray(StandardCharsets.UTF_8),
             ),
@@ -162,5 +172,36 @@ class PatchBundleInspectorTest {
             PatchBundleInspector.inspect(zipBombPath, trustedKeys = emptyList(), allowUnsignedDev = true)
         }
         assertTrue(bombEx.message.orEmpty().contains("zip-bomb", ignoreCase = true), bombEx.message)
+    }
+
+    @Test
+    fun `rejects a bundle without a usable classes dex, patch class index, or engine version`(@TempDir tempDir: Path) {
+        val valid = payload + mapOf(
+            "manifest.json" to sampleManifestJson.toByteArray(),
+            "extensions/privacy-guard.mre" to "fake-dex".toByteArray(),
+        )
+        var counter = 0
+        fun inspect(entries: Map<String, ByteArray>) = tempDir.resolve("b${counter++}.mrp").let {
+            writeZip(it, entries)
+            PatchBundleInspector.inspect(it, emptyList(), allowUnsignedDev = true)
+        }
+        assertEquals(listOf(patchClass), inspect(valid).patchClassNames)
+
+        fun refused(expected: String, entries: Map<String, ByteArray>) {
+            val error = assertThrows<Exception> { inspect(entries) }
+            assertTrue(expected in error.message.orEmpty(), "expected '$expected' in: ${error.message}")
+        }
+        refused("classes.dex", valid - "classes.dex")
+        refused("classes.dex", valid + ("classes.dex" to "not a dex".toByteArray()))
+        refused("API 26", valid + ("classes.dex" to patchClassesDex(listOf(patchClass), api = 28)))
+        refused(patchClass, valid + ("classes.dex" to patchClassesDex(emptyList())))
+        refused("patches.idx", valid - "patches.idx")
+        refused("patches.idx", valid + ("patches.idx" to ByteArray(0)))
+        refused("com.example.patches.Missing", valid + ("patches.idx" to "com.example.patches.Missing\n".toByteArray()))
+        refused("twice", valid + ("patches.idx" to "$patchClass\n$patchClass\n".toByteArray()))
+        for (version in listOf("\"minPatcherEngineVersion\": \"0.1\",", "")) {
+            val manifest = sampleManifestJson.replace("\"minPatcherEngineVersion\": \"0.1.0\",", version)
+            refused("minPatcherEngineVersion", valid + ("manifest.json" to manifest.toByteArray()))
+        }
     }
 }

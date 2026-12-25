@@ -1,11 +1,14 @@
 package app.morph.patcher.signing
 
+import app.morph.patcher.io.Digests
 import app.morph.nativecore.NativeCore
 import app.morph.nativecore.RepackSummary
+import app.morph.patcher.audit.AuditStatus
 import app.morph.patcher.audit.SecurityAuditReport
-import app.morph.patcher.audit.jsonString
+import app.morph.patcher.bundle.jsonString
 import app.morph.patcher.bundle.JsonValue
 import app.morph.patcher.bundle.SimpleJson
+import app.morph.patcher.io.Archives
 import app.morph.patcher.keyring.TrustedKeyringStore
 import app.morph.patcher.keystore.DecryptedKeyMaterial
 import app.morph.patcher.keystore.PublicTestKeyGuard
@@ -17,28 +20,25 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
-import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
-import java.util.zip.CRC32
-import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 data class SecurityAuditMetadata(
     val schemaVersion: Int = 1,
-    val status: String = "PASSED",
+    val status: AuditStatus = AuditStatus.PASSED,
     val targetPackage: String,
     val unsignedBundle: Boolean = false,
     val signerCertificateSha256: String? = null,
     val apkSha256: String? = null,
     val generatedAt: String = Instant.now().toString(),
-    val report: SecurityAuditReport? = null,
+    val report: SecurityAuditReport,
 ) {
     fun toJson(): String = buildString {
         append("{")
         append("\"schemaVersion\":$schemaVersion,")
-        append("\"status\":${jsonString(status)},")
+        append("\"status\":${jsonString(status.name)},")
         append("\"targetPackage\":${jsonString(targetPackage)},")
         append("\"unsigned\":$unsignedBundle,")
         if (signerCertificateSha256 != null) {
@@ -47,9 +47,7 @@ data class SecurityAuditMetadata(
         if (apkSha256 != null) {
             append("\"apkSha256\":${jsonString(apkSha256)},")
         }
-        if (report != null) {
-            append("\"report\":${report.toJson()},")
-        }
+        append("\"report\":${report.toJson()},")
         append("\"generatedAt\":${jsonString(generatedAt)}")
         append("}")
     }
@@ -69,16 +67,19 @@ data class SecurityAuditMetadata(
             return SecurityAuditMetadata(
                 schemaVersion = (root.entries["schemaVersion"] as? JsonValue.Num)?.asInt()
                     ?: missing("integer", "schemaVersion"),
-                status = string("status"),
+                status = string("status").let { name ->
+                    AuditStatus.entries.firstOrNull { it.name == name }
+                        ?: throw IllegalArgumentException("Malformed Security Audit JSON: unknown status '$name'")
+                },
                 targetPackage = string("targetPackage"),
                 unsignedBundle = (root.entries["unsigned"] as? JsonValue.Bool)?.value
                     ?: missing("boolean", "unsigned"),
-                signerCertificateSha256 = optionalString("signerCertificateSha256"),
+                signerCertificateSha256 = string("signerCertificateSha256"),
                 apkSha256 = optionalString("apkSha256"),
                 generatedAt = string("generatedAt"),
-                report = root.entries["report"]?.let {
-                    SecurityAuditReport.fromJson(it as? JsonValue.Obj ?: missing("object", "report"))
-                },
+                report = SecurityAuditReport.fromJson(
+                    root.entries["report"] as? JsonValue.Obj ?: missing("object", "report"),
+                ),
             )
         }
     }
@@ -97,18 +98,6 @@ class ApkSigningService {
     companion object {
         const val DEFAULT_MIN_SDK_VERSION: Int = 26
 
-        fun sha256FileHex(path: Path): String {
-            val md = MessageDigest.getInstance("SHA-256")
-            Files.newInputStream(path).use { input ->
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    md.update(buf, 0, n)
-                }
-            }
-            return md.digest().joinToString("") { "%02x".format(it) }
-        }
     }
 
     /**
@@ -182,7 +171,7 @@ class ApkSigningService {
                 throw e
             }
 
-            val apkSha256 = sha256FileHex(normalizedOut)
+            val apkSha256 = Digests.sha256Hex(normalizedOut)
             val writtenSidecar = if (auditSidecarOutput != null && auditMetadata != null) {
                 val sidecarNormalized = auditSidecarOutput.toAbsolutePath().normalize()
                 sidecarNormalized.parent?.let { Files.createDirectories(it) }
@@ -224,46 +213,10 @@ class ApkSigningService {
         val auditBytes = auditMetadata.toJson().toByteArray(StandardCharsets.UTF_8)
         ZipFile(inputApk.toFile()).use { zipIn ->
             ZipOutputStream(BufferedOutputStream(Files.newOutputStream(outputApk))).use { zipOut ->
-                val entries = zipIn.entries()
-                val buf = ByteArray(64 * 1024)
-                while (entries.hasMoreElements()) {
-                    val entry = entries.nextElement()
-                    if (entry.name == SecurityAuditMetadata.EMBEDDED_ENTRY_NAME) {
-                        continue
-                    }
-                    val outEntry = ZipEntry(entry.name)
-                    outEntry.time = entry.time
-                    if (entry.method == ZipEntry.STORED) {
-                        outEntry.method = ZipEntry.STORED
-                        outEntry.size = entry.size
-                        outEntry.compressedSize = entry.compressedSize
-                        outEntry.crc = entry.crc
-                    } else {
-                        outEntry.method = ZipEntry.DEFLATED
-                    }
-                    zipOut.putNextEntry(outEntry)
-                    if (!entry.isDirectory) {
-                        zipIn.getInputStream(entry).use { input ->
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n <= 0) break
-                                zipOut.write(buf, 0, n)
-                            }
-                        }
-                    }
-                    zipOut.closeEntry()
+                for (entry in zipIn.entries()) {
+                    if (entry.name != SecurityAuditMetadata.EMBEDDED_ENTRY_NAME) Archives.copyEntry(zipIn, entry, zipOut)
                 }
-
-                val auditEntry = ZipEntry(SecurityAuditMetadata.EMBEDDED_ENTRY_NAME).apply {
-                    method = ZipEntry.STORED
-                    size = auditBytes.size.toLong()
-                    compressedSize = auditBytes.size.toLong()
-                    crc = CRC32().apply { update(auditBytes) }.value
-                    time = 0L
-                }
-                zipOut.putNextEntry(auditEntry)
-                zipOut.write(auditBytes)
-                zipOut.closeEntry()
+                Archives.writeStoredEntry(zipOut, SecurityAuditMetadata.EMBEDDED_ENTRY_NAME, auditBytes)
             }
         }
     }

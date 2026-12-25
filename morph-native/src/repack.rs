@@ -1,3 +1,4 @@
+use crate::json::escape_json;
 use crc32fast::Hasher as Crc32Hasher;
 use flate2::read::DeflateDecoder;
 use std::collections::HashSet;
@@ -616,21 +617,6 @@ pub fn verify_apk_alignment(apk_path: &Path) -> Result<AlignmentReport, RepackEr
         so_entries,
         violations,
     })
-}
-
-fn escape_json(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 pub fn format_repack_summary_json(summary: &RepackSummary) -> String {
