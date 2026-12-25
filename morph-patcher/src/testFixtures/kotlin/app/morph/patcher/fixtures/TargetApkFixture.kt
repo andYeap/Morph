@@ -24,6 +24,7 @@ import com.reandroid.apk.ApkModule
 import com.reandroid.archive.ByteInputSource
 import com.reandroid.arsc.chunk.TableBlock
 import com.reandroid.arsc.chunk.xml.AndroidManifestBlock
+import com.reandroid.arsc.chunk.xml.ResXmlElement
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
@@ -141,6 +142,8 @@ data class TargetApkSpec(
                 it.minSdkVersion = 26
                 if (splitName != null) it.setSplit(splitName, true)
                 it.getOrCreateApplicationElement()
+                // empty() leaves a placeholder root <x/>, which makes the document malformed.
+                it.getElements("x").asSequence().toList().forEach { root -> (root as ResXmlElement).removeSelf() }
                 it.refresh()
             }
         )
