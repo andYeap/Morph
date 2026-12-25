@@ -10,6 +10,29 @@ data class NativeCoreInfo(
     val libraryPath: String?,
 )
 
+data class RepackSummary(
+    val entryCount: Int,
+    val soAlignedCount: Int,
+    val strippedSignatureEntries: Int,
+    val outputSizeBytes: Long,
+)
+
+data class SoEntryAlignment(
+    val name: String,
+    val dataOffset: Long,
+    val sizeBytes: Long,
+    val stored: Boolean,
+    val aligned16k: Boolean,
+)
+
+data class ApkAlignmentReport(
+    val aligned: Boolean,
+    val totalEntries: Int,
+    val uncompressedEntries: Int,
+    val soEntries: List<SoEntryAlignment>,
+    val violations: List<String>,
+)
+
 class Ed25519Keypair(
     val privateSeed: ByteArray,
     val publicKey: ByteArray,
@@ -40,6 +63,12 @@ object NativeCoreBridge {
 
     @JvmStatic
     external fun nativeReadVaultFile(path: String, passphrase: ByteArray): ByteArray
+
+    @JvmStatic
+    external fun nativeRepackApk(inputPath: String, outputPath: String, stripSignatures: Boolean): String
+
+    @JvmStatic
+    external fun nativeVerifyApkAlignment(apkPath: String): String
 }
 
 object NativeCore {
@@ -116,6 +145,185 @@ object NativeCore {
     ): ByteArray {
         ensureLoaded(explicitLibraryPath)
         return NativeCoreBridge.nativeReadVaultFile(path.toAbsolutePath().toString(), passphrase)
+    }
+
+    fun repackApk(
+        inputPath: Path,
+        outputPath: Path,
+        stripSignatures: Boolean = true,
+        explicitLibraryPath: String? = null,
+    ): RepackSummary {
+        ensureLoaded(explicitLibraryPath)
+        val json = NativeCoreBridge.nativeRepackApk(
+            inputPath.toAbsolutePath().toString(),
+            outputPath.toAbsolutePath().toString(),
+            stripSignatures,
+        )
+        return parseRepackSummary(json)
+    }
+
+    fun verifyApkAlignment(
+        apkPath: Path,
+        explicitLibraryPath: String? = null,
+    ): ApkAlignmentReport {
+        ensureLoaded(explicitLibraryPath)
+        val json = NativeCoreBridge.nativeVerifyApkAlignment(apkPath.toAbsolutePath().toString())
+        return parseAlignmentReport(json)
+    }
+
+    private fun parseRepackSummary(json: String): RepackSummary {
+        return RepackSummary(
+            entryCount = extractJsonLong(json, "entryCount").toInt(),
+            soAlignedCount = extractJsonLong(json, "soAlignedCount").toInt(),
+            strippedSignatureEntries = extractJsonLong(json, "strippedSignatureEntries").toInt(),
+            outputSizeBytes = extractJsonLong(json, "outputSizeBytes"),
+        )
+    }
+
+    private fun parseAlignmentReport(json: String): ApkAlignmentReport {
+        val aligned = extractJsonBoolean(json, "aligned")
+        val totalEntries = extractJsonLong(json, "totalEntries").toInt()
+        val uncompressedEntries = extractJsonLong(json, "uncompressedEntries").toInt()
+
+        val soArrayBody = extractJsonArrayBody(json, "soEntries")
+        val soEntries = mutableListOf<SoEntryAlignment>()
+        if (soArrayBody.isNotBlank()) {
+            val objRegex = Regex("""\{[^}]*\}""")
+            for (match in objRegex.findAll(soArrayBody)) {
+                val obj = match.value
+                soEntries += SoEntryAlignment(
+                    name = extractJsonString(obj, "name"),
+                    dataOffset = extractJsonLong(obj, "dataOffset"),
+                    sizeBytes = extractJsonLong(obj, "sizeBytes"),
+                    stored = extractJsonBoolean(obj, "stored"),
+                    aligned16k = extractJsonBoolean(obj, "aligned16k"),
+                )
+            }
+        }
+
+        val violArrayBody = extractJsonArrayBody(json, "violations")
+        val violations = parseJsonStringArray(violArrayBody)
+
+        return ApkAlignmentReport(
+            aligned = aligned,
+            totalEntries = totalEntries,
+            uncompressedEntries = uncompressedEntries,
+            soEntries = soEntries,
+            violations = violations,
+        )
+    }
+
+    private fun parseJsonStringArray(arrayBody: String): List<String> {
+        val result = mutableListOf<String>()
+        var i = 0
+        while (i < arrayBody.length) {
+            if (arrayBody[i] == '"') {
+                val (value, nextIndex) = readQuotedJsonString(arrayBody, i)
+                result.add(value)
+                i = nextIndex
+            } else {
+                i++
+            }
+        }
+        return result
+    }
+
+    private fun readQuotedJsonString(src: String, openQuoteIdx: Int): Pair<String, Int> {
+        val sb = StringBuilder()
+        var i = openQuoteIdx + 1
+        while (i < src.length) {
+            val ch = src[i]
+            if (ch == '\\' && i + 1 < src.length) {
+                when (val next = src[i + 1]) {
+                    '\\' -> sb.append('\\')
+                    '"' -> sb.append('"')
+                    'n' -> sb.append('\n')
+                    'r' -> sb.append('\r')
+                    't' -> sb.append('\t')
+                    else -> sb.append(next)
+                }
+                i += 2
+            } else if (ch == '"') {
+                return sb.toString() to (i + 1)
+            } else {
+                sb.append(ch)
+                i++
+            }
+        }
+        return sb.toString() to i
+    }
+
+    private fun extractJsonLong(json: String, field: String): Long {
+        val match = Regex(""""${Regex.escape(field)}"\s*:\s*(-?\d+)""").find(json)
+            ?: error("Malformed Native Core JSON: missing numeric field '$field' in $json")
+        return match.groupValues[1].toLong()
+    }
+
+    private fun extractJsonBoolean(json: String, field: String): Boolean {
+        val match = Regex(""""${Regex.escape(field)}"\s*:\s*(true|false)""").find(json)
+            ?: error("Malformed Native Core JSON: missing boolean field '$field' in $json")
+        return match.groupValues[1].toBooleanStrict()
+    }
+
+    private fun extractJsonString(json: String, field: String): String {
+        val keyMatch = Regex(""""${Regex.escape(field)}"\s*:\s*"""").find(json)
+            ?: error("Malformed Native Core JSON: missing string field '$field' in $json")
+        val openQuoteIdx = keyMatch.range.last
+        return readQuotedJsonString(json, openQuoteIdx).first
+    }
+
+    private fun extractJsonArrayBody(json: String, field: String): String {
+        val keyRegex = Regex(""""${Regex.escape(field)}"\s*:\s*\[""")
+        val match = keyRegex.find(json)
+            ?: error("Malformed Native Core JSON: missing array field '$field' in $json")
+        var depth = 1
+        var i = match.range.last + 1
+        val start = i
+        var inString = false
+        var escaped = false
+        while (i < json.length && depth > 0) {
+            val ch = json[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '[' -> depth++
+                    ']' -> depth--
+                }
+            }
+            i++
+        }
+        return json.substring(start, (i - 1).coerceAtLeast(start))
+    }
+
+    private fun unescapeJson(value: String): String {
+        val sb = StringBuilder(value.length)
+        var i = 0
+        while (i < value.length) {
+            val ch = value[i]
+            if (ch == '\\' && i + 1 < value.length) {
+                when (val next = value[i + 1]) {
+                    '\\' -> sb.append('\\')
+                    '"' -> sb.append('"')
+                    'n' -> sb.append('\n')
+                    'r' -> sb.append('\r')
+                    't' -> sb.append('\t')
+                    else -> sb.append(next)
+                }
+                i += 2
+            } else {
+                sb.append(ch)
+                i++
+            }
+        }
+        return sb.toString()
     }
 
     @Synchronized
