@@ -1,5 +1,6 @@
 package app.morph.patcher.engine
 
+import app.morph.patcher.io.Archives
 import app.morph.nativecore.NativeCore
 import app.morph.patcher.api.BytecodeEditor
 import app.morph.patcher.api.FingerprintMatch
@@ -43,15 +44,13 @@ class DexPatchWorkspace(
 ) : BytecodeEditor {
 
     companion object {
-        private val DEX_ENTRY_REGEX = Regex("""^classes(\d*)\.dex$""")
-
         fun loadFromApk(apkPath: Path): DexPatchWorkspace {
             val found = mutableListOf<Pair<Int, Pair<String, ByteArray>>>()
             ZipFile(apkPath.toFile()).use { zip ->
                 val entries = zip.entries()
                 while (entries.hasMoreElements()) {
                     val entry = entries.nextElement()
-                    val match = DEX_ENTRY_REGEX.matchEntire(entry.name) ?: continue
+                    val match = Archives.DEX_ENTRY.matchEntire(entry.name) ?: continue
                     val idx = match.groupValues[1].takeIf { it.isNotEmpty() }?.toInt() ?: 1
                     val bytes = zip.getInputStream(entry).use { it.readBytes() }
                     found += idx to (entry.name to bytes)
@@ -204,7 +203,7 @@ class DexPatchWorkspace(
         }
 
         val dexEntries = finalDexFiles.withIndex().associateTo(LinkedHashMap()) { (index, bytes) ->
-            (if (index == 0) "classes.dex" else "classes${index + 1}.dex") to bytes
+            Archives.dexEntryName(index) to bytes
         }
         verifyOverlayIsUnique(dexEntries, overlay.keys)
 

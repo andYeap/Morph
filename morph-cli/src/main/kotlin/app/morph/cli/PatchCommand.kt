@@ -1,5 +1,8 @@
 package app.morph.cli
 
+import app.morph.patcher.bundle.jsonStringOrNull
+import app.morph.patcher.bundle.jsonStringArray
+import app.morph.patcher.bundle.jsonString
 import app.morph.patcher.engine.PatchSessionRequest
 import app.morph.patcher.engine.PatchSessionResult
 import app.morph.patcher.engine.PatcherSession
@@ -33,65 +36,40 @@ internal class PatchCommand(
             printUsage(out)
             return 0
         }
-        val options = try {
-            parse(args)
-        } catch (e: IllegalArgumentException) {
-            err.println("Error: ${e.message}")
-            printUsage(err)
-            return 2
-        }
-
-        return try {
+        return runCommand(err, ::printUsage) {
+            val options = parse(Args(args))
             val result = runSession(options)
             if (options.asJson) out.println(formatJson(result)) else out.print(formatText(result))
             0
-        } catch (e: SecurityException) {
-            err.println("Security Error: ${printable(e.message.orEmpty())}")
-            1
-        } catch (e: Exception) {
-            err.println("Error: ${printable(e.message ?: e.javaClass.simpleName)}")
-            1
         }
     }
 
-    private fun parse(args: List<String>): Options {
+    private fun parse(args: Args): Options {
         val options = Options()
-        var i = 0
-        while (i < args.size) {
-            val consumed = options.passphrase.tryConsume(args, i)
-            if (consumed > 0) {
-                i += consumed
-                continue
-            }
-            val arg = args[i]
-            fun value(): String {
-                i++
-                return requireNotNull(args.getOrNull(i)?.takeUnless { it.startsWith("--") }) { "$arg requires a value" }
-            }
-            when (arg) {
-                "--bundle" -> options.bundle = Path.of(value())
-                "--output", "-o" -> options.output = Path.of(value())
-                "--audit-report" -> options.auditReport = Path.of(value())
-                "--pin" -> options.pins += value()
+        while (args.hasNext()) {
+            when (val arg = args.next()) {
+                "--bundle" -> options.bundle = Path.of(args.value(arg))
+                "--output", "-o" -> options.output = Path.of(args.value(arg))
+                "--audit-report" -> options.auditReport = Path.of(args.value(arg))
+                "--pin" -> options.pins += args.value(arg)
                 "--allow-unsigned-bundle" -> options.allowUnsignedBundle = true
                 "--json" -> options.asJson = true
-                else -> {
-                    require(!arg.startsWith("-")) { "Unknown option for patch: $arg" }
-                    require(options.target == null) { "Only one Target APK can be patched at a time" }
+                else -> if (!options.passphrase.tryConsume(arg, args)) {
+                    if (arg.startsWith("-")) throw UsageException("Unknown option for patch: $arg")
+                    if (options.target != null) throw UsageException("Only one Target APK can be patched at a time")
                     options.target = Path.of(arg)
                 }
             }
-            i++
         }
-        requireNotNull(options.target) { "Missing Target APK path" }
-        requireNotNull(options.bundle) { "Missing --bundle <mrp>" }
-        requireNotNull(options.output) { "Missing --output <apk>" }
+        if (options.target == null) throw UsageException("Missing Target APK path")
+        if (options.bundle == null) throw UsageException("Missing --bundle <mrp>")
+        if (options.output == null) throw UsageException("Missing --output <apk>")
         return options
     }
 
     private fun runSession(options: Options): PatchSessionResult {
         if (options.allowUnsignedBundle) {
-            err.println(
+            err.line(
                 "WARNING: Developer override --allow-unsigned-bundle is active! An unsigned Patch Bundle " +
                     "will be executed without Ed25519 verification. Never use unsigned bundles in production."
             )
@@ -119,55 +97,48 @@ internal class PatchCommand(
     }
 
     private fun formatText(r: PatchSessionResult): String = buildString {
-        appendLine("Patched APK")
-        appendLine("===========")
-        appendLine("Output           : ${r.outputApk}")
-        appendLine("APK SHA-256      : ${r.apkSha256}")
-        appendLine("Signer SHA-256   : ${r.signerCertificateSha256}")
-        appendLine("Package          : ${r.targetPackage}")
-        appendLine("Certificate Pin  : MATCHED (${r.matchedSourcePinSha256})")
-        appendLine("Merged splits    : ${r.mergedSplitCount}")
-        appendLine("Unsigned bundle  : ${r.unsignedBundle}")
-        appendLine("Security Audit   : ${r.auditStatus.name}")
-        appendLine("Audit report     : ${r.sidecarAuditReportPath}")
-        appendLine("Patches          : ${r.appliedPatches.joinToString(", ")}")
-        appendLine("Runtime Ext.     : ${r.runtimeExtensionsMerged.joinToString(", ").ifEmpty { "(none)" }}")
-        appendLine("Modified classes : ${r.dexChanges.modifiedClasses.size}")
-        appendLine("Replaced classes : ${r.dexChanges.replacedClasses.size}")
-        appendLine("Added classes    : ${r.dexChanges.addedClasses.size}")
-        appendLine(".so aligned 16K  : ${r.repackSummary.soAlignedCount}")
-        for (line in r.auditReport.summaryLines()) appendLine(printable(line))
-        for (line in r.logs) appendLine("  [patch] ${printable(line)}")
+        line("Patched APK")
+        line("===========")
+        line("Output           : ${r.outputApk}")
+        line("APK SHA-256      : ${r.apkSha256}")
+        line("Signer SHA-256   : ${r.signerCertificateSha256}")
+        line("Package          : ${r.targetPackage}")
+        line("Certificate Pin  : MATCHED (${r.matchedSourcePinSha256})")
+        line("Merged splits    : ${r.mergedSplitCount}")
+        line("Unsigned bundle  : ${r.unsignedBundle}")
+        line("Security Audit   : ${r.auditStatus.name}")
+        line("Audit report     : ${r.sidecarAuditReportPath}")
+        line("Patches          : ${r.appliedPatches.joinToString(", ")}")
+        line("Runtime Ext.     : ${r.runtimeExtensionsMerged.joinToString(", ").ifEmpty { "(none)" }}")
+        line("Modified classes : ${r.dexChanges.modifiedClasses.size}")
+        line("Replaced classes : ${r.dexChanges.replacedClasses.size}")
+        line("Added classes    : ${r.dexChanges.addedClasses.size}")
+        line(".so aligned 16K  : ${r.repackSummary.soAlignedCount}")
+        for (summary in r.auditReport.summaryLines()) line(summary)
+        for (log in r.logs) line("  [patch] $log")
     }
 
-    private fun formatJson(r: PatchSessionResult): String {
-        fun string(value: String) = "\"${escapeJson(printable(value))}\""
-        fun array(items: List<String>) = items.joinToString(",", "[", "]", transform = ::string)
-        return "{" +
-            "\"outputApk\":${string(r.outputApk.toString())}," +
-            "\"apkSha256\":${string(r.apkSha256)}," +
-            "\"signerCertificateSha256\":${string(r.signerCertificateSha256)}," +
-            "\"targetPackage\":${string(r.targetPackage)}," +
-            "\"matchedPinSha256\":${string(r.matchedSourcePinSha256)}," +
-            "\"mergedSplitCount\":${r.mergedSplitCount}," +
-            "\"unsigned\":${r.unsignedBundle}," +
-            "\"auditStatus\":${string(r.auditStatus.name)}," +
-            "\"audit\":${r.auditReport.toJson()}," +
-            "\"auditReport\":${r.sidecarAuditReportPath?.let { string(it.toString()) } ?: "null"}," +
-            "\"appliedPatches\":${array(r.appliedPatches)}," +
-            "\"runtimeExtensions\":${array(r.runtimeExtensionsMerged)}," +
-            "\"modifiedClasses\":${array(r.dexChanges.modifiedClasses)}," +
-            "\"replacedClasses\":${array(r.dexChanges.replacedClasses)}," +
-            "\"addedClasses\":${array(r.dexChanges.addedClasses)}," +
-            "\"resourcesModified\":${r.resourcesModified}," +
-            "\"manifestModified\":${r.manifestModified}," +
-            "\"soAlignedCount\":${r.repackSummary.soAlignedCount}," +
-            "\"logs\":${array(r.logs)}" +
-            "}"
-    }
-
-    /** Patch code controls log lines and error text, so control characters must not reach a terminal. */
-    private fun printable(text: String): String = text.map { if (it.isISOControl()) '?' else it }.joinToString("")
+    private fun formatJson(r: PatchSessionResult): String = "{" +
+        "\"outputApk\":${jsonString(r.outputApk.toString())}," +
+        "\"apkSha256\":${jsonString(r.apkSha256)}," +
+        "\"signerCertificateSha256\":${jsonString(r.signerCertificateSha256)}," +
+        "\"targetPackage\":${jsonString(r.targetPackage)}," +
+        "\"matchedPinSha256\":${jsonString(r.matchedSourcePinSha256)}," +
+        "\"mergedSplitCount\":${r.mergedSplitCount}," +
+        "\"unsigned\":${r.unsignedBundle}," +
+        "\"auditStatus\":${jsonString(r.auditStatus.name)}," +
+        "\"audit\":${r.auditReport.toJson()}," +
+        "\"auditReport\":${jsonStringOrNull(r.sidecarAuditReportPath?.toString())}," +
+        "\"appliedPatches\":${jsonStringArray(r.appliedPatches)}," +
+        "\"runtimeExtensions\":${jsonStringArray(r.runtimeExtensionsMerged)}," +
+        "\"modifiedClasses\":${jsonStringArray(r.dexChanges.modifiedClasses)}," +
+        "\"replacedClasses\":${jsonStringArray(r.dexChanges.replacedClasses)}," +
+        "\"addedClasses\":${jsonStringArray(r.dexChanges.addedClasses)}," +
+        "\"resourcesModified\":${r.resourcesModified}," +
+        "\"manifestModified\":${r.manifestModified}," +
+        "\"soAlignedCount\":${r.repackSummary.soAlignedCount}," +
+        "\"logs\":${jsonStringArray(r.logs)}" +
+        "}"
 
     private fun printUsage(stream: PrintStream) {
         stream.println("Usage: morph-cli patch <target.apk|.apks|.apkm|.xapk> --bundle <mrp> --output <apk> [options]")

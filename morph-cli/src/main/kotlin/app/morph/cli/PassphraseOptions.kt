@@ -18,29 +18,16 @@ internal class PassphraseOptions(private val prefix: String = "--passphrase") {
     fun hasExplicitSource(): Boolean =
         direct != null || envVar != null || filePath != null || fromStdin
 
-    fun tryConsume(args: List<String>, index: Int): Int {
-        return when (args[index]) {
-            prefix -> {
-                require(index + 1 < args.size) { "$prefix requires a value" }
-                direct = args[index + 1]
-                2
-            }
-            "$prefix-env" -> {
-                require(index + 1 < args.size) { "$prefix-env requires an environment variable name" }
-                envVar = args[index + 1]
-                2
-            }
-            "$prefix-file" -> {
-                require(index + 1 < args.size) { "$prefix-file requires a file path" }
-                filePath = Path.of(args[index + 1])
-                2
-            }
-            "$prefix-stdin" -> {
-                fromStdin = true
-                1
-            }
-            else -> 0
+    /** Memakai [option] beserta nilainya bila termasuk sumber passphrase ini. */
+    fun tryConsume(option: String, args: Args): Boolean {
+        when (option) {
+            prefix -> direct = args.value(option)
+            "$prefix-env" -> envVar = args.value(option)
+            "$prefix-file" -> filePath = Path.of(args.value(option))
+            "$prefix-stdin" -> fromStdin = true
+            else -> return false
         }
+        return true
     }
 }
 

@@ -445,7 +445,7 @@ class SplitAlignSignVerifyTest {
         ).toJson()
 
         var counter = 0
-        /** Signed with [key], carrying exactly [embedded] as its report. */
+        /** Ditandatangani [key], dengan [embedded] persis sebagai laporannya. */
         fun signed(embedded: String?): Path {
             val name = "case-${counter++}"
             val input = if (embedded == null) target else rewriteApk(
@@ -473,9 +473,9 @@ class SplitAlignSignVerifyTest {
         refused("addedClassCount", signed(genuine.replace("\"addedClassCount\":0", "\"addedClassCount\":7")))
         refused("Missing Security Audit metadata", signed(null))
 
-        // A sidecar only adds a check: it never stands in for the signed report, nor contradicts it.
+        // Sidecar hanya tambahan: tidak menggantikan laporan bertanda tangan dan tidak boleh bertentangan.
         fun sidecar(apk: Path, json: String) =
-            json.dropLast(1) + ",\"apkSha256\":\"${ApkSigningService.sha256FileHex(apk)}\"}"
+            json.dropLast(1) + ",\"apkSha256\":\"${app.morph.patcher.io.Digests.sha256Hex(apk)}\"}"
         val bare = signed(null)
         refused("Missing Security Audit metadata", bare, sidecar(bare, genuine))
         refused(

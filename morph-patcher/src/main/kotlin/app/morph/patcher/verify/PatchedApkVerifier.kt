@@ -1,5 +1,6 @@
 package app.morph.patcher.verify
 
+import app.morph.patcher.io.Digests
 import app.morph.nativecore.ApkAlignmentReport
 import app.morph.nativecore.NativeCore
 import app.morph.patcher.apk.AndroidBinaryXmlParser
@@ -46,8 +47,8 @@ data class PatchedApkVerificationReport(
 )
 
 /**
- * Fail-closed check of a Patched APK. It must be signed by the certificate of [vault] and carry a
- * complete, signed Security Audit report. There is no switch that relaxes either rule.
+ * Pemeriksaan Patched APK yang fail-closed. APK wajib ditandatangani sertifikat [vault] dan membawa
+ * laporan Security Audit lengkap yang ikut ditandatangani. Tidak ada flag yang melonggarkannya.
  */
 class PatchedApkVerifier(private val vault: DeviceKeystoreVault) {
     private companion object {
@@ -55,7 +56,7 @@ class PatchedApkVerifier(private val vault: DeviceKeystoreVault) {
         const val MAX_MANIFEST_BYTES = 4L * 1024 * 1024
     }
 
-    /** [auditReportPath] adds a check of a sidecar report; the report inside the APK is always required. */
+    /** [auditReportPath] menambah pemeriksaan laporan sidecar; laporan di dalam APK selalu wajib. */
     fun verify(
         apkPath: Path,
         auditReportPath: Path? = null,
@@ -64,7 +65,7 @@ class PatchedApkVerifier(private val vault: DeviceKeystoreVault) {
         val normalizedApk = apkPath.toAbsolutePath().normalize()
         require(Files.isRegularFile(normalizedApk)) { "APK file not found: $normalizedApk" }
 
-        val apkSha256 = ApkSigningService.sha256FileHex(normalizedApk)
+        val apkSha256 = Digests.sha256Hex(normalizedApk)
         val sigResult = verifySignature(normalizedApk, minSdkVersion)
         val signerErrors = verifySigner(sigResult.signerCertificatesSha256)
         val alignmentReport = NativeCore.verifyApkAlignment(normalizedApk)

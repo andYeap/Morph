@@ -28,7 +28,7 @@ data class PatchBundleInspectionReport(
     val totalUncompressedBytes: Long,
     val entries: List<String>,
     val manifest: CapabilityManifest,
-    /** Binary names of the Patch classes, from the bundle's patch class index. */
+    /** Nama biner kelas Patch, dari indeks kelas patch di bundel. */
     val patchClassNames: List<String> = emptyList(),
 )
 
@@ -36,13 +36,13 @@ object PatchBundleInspector {
     const val MANIFEST_ENTRY_NAME: String = "manifest.json"
     const val DEX_ENTRY_NAME: String = "classes.dex"
 
-    /** One binary class name per line: which classes of the bundle are Patches. */
+    /** Satu nama kelas biner per baris: kelas bundel mana yang merupakan Patch. */
     const val PATCH_INDEX_ENTRY_NAME: String = "patches.idx"
 
     private const val MAX_MANIFEST_BYTES = 1024L * 1024
     private const val MAX_DEX_BYTES = 32L * 1024 * 1024
 
-    /** `classes.dex` must run on API 26, which reads DEX 035, 037, and 038. */
+    /** `classes.dex` wajib jalan di API 26, yang membaca DEX 035, 037, dan 038. */
     private val API_26_DEX_MAGIC = listOf("035", "037", "038").map { "dex\n$it\u0000" }
     private val CLASS_NAME = Regex("""[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*""")
 
@@ -175,8 +175,8 @@ object PatchBundleInspector {
     }
 
     /**
-     * Statically checks the two forms of Patch bytecode and the patch class index against each
-     * other. Nothing is loaded.
+     * Memeriksa secara statis bahwa dua bentuk bytecode Patch dan indeks kelas patch saling cocok.
+     * Tidak ada yang dimuat.
      */
     private fun validatePatchCode(
         dex: ByteArray,

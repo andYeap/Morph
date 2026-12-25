@@ -1,10 +1,11 @@
 package app.morph.patcher.signing
 
+import app.morph.patcher.io.Digests
 import app.morph.nativecore.NativeCore
 import app.morph.nativecore.RepackSummary
 import app.morph.patcher.audit.AuditStatus
 import app.morph.patcher.audit.SecurityAuditReport
-import app.morph.patcher.audit.jsonString
+import app.morph.patcher.bundle.jsonString
 import app.morph.patcher.bundle.JsonValue
 import app.morph.patcher.bundle.SimpleJson
 import app.morph.patcher.io.Archives
@@ -19,7 +20,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
-import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
 import java.util.zip.ZipFile
@@ -98,18 +98,6 @@ class ApkSigningService {
     companion object {
         const val DEFAULT_MIN_SDK_VERSION: Int = 26
 
-        fun sha256FileHex(path: Path): String {
-            val md = MessageDigest.getInstance("SHA-256")
-            Files.newInputStream(path).use { input ->
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    md.update(buf, 0, n)
-                }
-            }
-            return md.digest().joinToString("") { "%02x".format(it) }
-        }
     }
 
     /**
@@ -183,7 +171,7 @@ class ApkSigningService {
                 throw e
             }
 
-            val apkSha256 = sha256FileHex(normalizedOut)
+            val apkSha256 = Digests.sha256Hex(normalizedOut)
             val writtenSidecar = if (auditSidecarOutput != null && auditMetadata != null) {
                 val sidecarNormalized = auditSidecarOutput.toAbsolutePath().normalize()
                 sidecarNormalized.parent?.let { Files.createDirectories(it) }

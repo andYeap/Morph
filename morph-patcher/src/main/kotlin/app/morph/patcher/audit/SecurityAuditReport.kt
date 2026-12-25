@@ -1,8 +1,9 @@
 package app.morph.patcher.audit
 
+import app.morph.patcher.bundle.jsonString
 import app.morph.patcher.bundle.JsonValue
 
-/** Verdict recorded in a Security Audit report. Only [PASSED] is ever signed into a Patched APK. */
+/** Putusan di laporan Security Audit. Hanya [PASSED] yang pernah ditandatangani ke Patched APK. */
 enum class AuditStatus { PASSED, FAILED }
 
 data class NativeLibraryChange(val path: String, val change: String, val sha256: String)
@@ -77,21 +78,4 @@ data class SecurityAuditReport(
             return report
         }
     }
-}
-
-/** JSON string literal with every control character escaped; audit data comes from untrusted files. */
-fun jsonString(value: String): String = buildString(value.length + 2) {
-    append('"')
-    for (ch in value) {
-        when {
-            ch == '\\' -> append("\\\\")
-            ch == '"' -> append("\\\"")
-            ch == '\n' -> append("\\n")
-            ch == '\r' -> append("\\r")
-            ch == '\t' -> append("\\t")
-            ch.code < 0x20 || ch.code in 0x7f..0x9f -> append("\\u%04x".format(ch.code))
-            else -> append(ch)
-        }
-    }
-    append('"')
 }

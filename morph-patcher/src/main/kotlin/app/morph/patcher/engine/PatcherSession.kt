@@ -211,7 +211,7 @@ class PatcherSession(
         val classes = LinkedHashMap<String, ByteArray>()
         val extensions = mutableListOf<RuntimeExtensionPayload>()
         ZipFile(bundle.bundlePath.toFile()).use { zip ->
-            // Native Core already proved every declared size, and reading never goes past it.
+            // Native Core sudah membuktikan setiap ukuran yang dinyatakan, dan pembacaan tidak pernah melewatinya.
             fun read(name: String) = Archives.readEntry(zip, zip.getEntry(name), MAX_BUNDLE_ENTRY_BYTES)
 
             for (name in bundle.entries) {

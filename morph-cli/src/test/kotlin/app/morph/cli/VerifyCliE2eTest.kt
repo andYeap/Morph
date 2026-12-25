@@ -72,7 +72,7 @@ class VerifyCliE2eTest {
         val keyMaterial = vault.loadKeyMaterial(passphrase = pass)
 
         val inputApk = tempDir.resolve("raw.apk")
-        // A real binary Manifest: verify compares its package with the Security Audit report.
+        // Manifest biner sungguhan: verify membandingkan paketnya dengan laporan Security Audit.
         TargetApkSpec(extraEntries = mapOf("lib/arm64-v8a/libverify.so" to DUMMY_SO))
             .writeTo(inputApk, DeveloperSigner())
 
@@ -109,7 +109,7 @@ class VerifyCliE2eTest {
         assertEquals(0, verifySidecar.exitCode, "morph-cli verify --audit-report failed:\n${verifySidecar.output}")
         assertTrue(verifySidecar.output.contains("\"source\":\"sidecar\""), verifySidecar.output)
 
-        // Another installation's vault does not accept this APK.
+        // Vault instalasi lain tidak menerima APK ini.
         val elsewhere = tempDir.resolve("other-data")
         DeviceKeystoreVault(dataDir = elsewhere.resolve("morph")).init(passphrase = pass, algorithm = KeyAlgorithm.EC)
         val foreign = runCli(xdgConfig, elsewhere, "verify", patchedApk.toString())

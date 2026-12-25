@@ -6,14 +6,17 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
-/** Java-side ZIP and DEX conventions shared by the engine. */
+/** Konvensi ZIP dan DEX sisi Java yang dipakai bersama oleh engine. */
 object Archives {
-    /** `classes.dex`, `classes2.dex`, and so on. */
-    val DEX_ENTRY = Regex("""^classes\d*\.dex$""")
+    /** `classes.dex`, `classes2.dex`, dan seterusnya. */
+    val DEX_ENTRY = Regex("""^classes(\d*)\.dex$""")
+
+    /** Nama DEX yang dimuat Android pada posisi [index], dihitung dari 0. */
+    fun dexEntryName(index: Int): String = if (index == 0) "classes.dex" else "classes${index + 1}.dex"
 
     const val RUNTIME_EXTENSION_SUFFIX: String = ".mre"
 
-    /** Reads at most [maxBytes], so a size a header lies about can never fill the heap. */
+    /** Membaca paling banyak [maxBytes], sehingga header yang berbohong tidak bisa memenuhi heap. */
     fun readBounded(input: InputStream, maxBytes: Long, label: String): ByteArray {
         val limit = maxBytes.coerceIn(0, Int.MAX_VALUE - 9L).toInt()
         val bytes = input.readNBytes(limit + 1)
@@ -21,13 +24,13 @@ object Archives {
         return bytes
     }
 
-    /** The entry's content, refusing one that inflates past its declared size or past [maxBytes]. */
+    /** Isi entri; ditolak bila mengembang melebihi ukuran yang dinyatakan atau [maxBytes]. */
     fun readEntry(zip: ZipFile, entry: ZipEntry, maxBytes: Long): ByteArray {
         val declared = entry.size.takeIf { it >= 0 } ?: maxBytes
         return zip.getInputStream(entry).use { readBounded(it, minOf(declared, maxBytes), "ZIP entry '${entry.name}'") }
     }
 
-    /** Copies one entry, keeping its name, time, and STORED or DEFLATED method. */
+    /** Menyalin satu entri dengan nama, waktu, dan metode STORED atau DEFLATED yang sama. */
     fun copyEntry(source: ZipFile, entry: ZipEntry, out: ZipOutputStream) {
         val copy = ZipEntry(entry.name)
         copy.time = entry.time

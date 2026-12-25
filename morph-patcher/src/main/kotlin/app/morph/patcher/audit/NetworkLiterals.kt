@@ -22,17 +22,17 @@ internal object NetworkLiterals {
     private val TLDS: Set<String> = NetworkLiterals::class.java.getResourceAsStream("tlds.txt")!!
         .bufferedReader().useLines { lines -> lines.filterNot { it.startsWith("#") }.toHashSet() }
 
-    /** Any host-shaped literal; whether its last label is a real top-level domain is checked against [TLDS]. */
+    /** Literal apa pun yang berbentuk host; label terakhirnya dicocokkan dengan [TLDS]. */
     private val BARE_DOMAIN = Regex("""((?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9])?\.)+([A-Za-z][A-Za-z0-9-]*))\.?(?::\d{1,5})?(?:/\S*)?""")
 
-    /** `com.example.app` and `androidx.core.app` are names written like a domain, not hosts. */
+    /** `com.example.app` dan `androidx.core.app` adalah nama yang ditulis mirip domain, bukan host. */
     private val QUALIFIED_NAME = Regex(
         """(?:com|org|net|io|app|dev|java|javax|android|androidx|dalvik|kotlin|kotlinx)(?:\.[A-Za-z_][A-Za-z0-9_]*){2,}""",
     )
 
     /**
-     * [namesAllowed] lets a package or class name through. It must be false when the literal can
-     * reach a network API, since `com.evil.id` is also a perfectly good host.
+     * [namesAllowed] meloloskan nama paket atau kelas. Nilainya wajib false bila literal bisa sampai
+     * ke API jaringan, karena `com.evil.id` juga host yang sah.
      */
     fun find(text: String, namesAllowed: Boolean): List<Endpoint> {
         val found = mutableListOf<Endpoint>()

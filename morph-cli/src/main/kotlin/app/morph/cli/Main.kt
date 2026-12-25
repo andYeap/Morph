@@ -1,5 +1,6 @@
 package app.morph.cli
 
+import app.morph.patcher.bundle.jsonString
 import app.morph.patcher.config.MorphPaths
 import app.morph.patcher.doctor.CheckStatus
 import app.morph.patcher.doctor.DoctorEnvironment
@@ -11,21 +12,6 @@ import app.morph.patcher.verify.PatchedApkVerifier
 import java.io.InputStream
 import java.io.PrintStream
 import kotlin.system.exitProcess
-
-internal fun escapeJson(value: String): String {
-    return buildString(value.length) {
-        for (ch in value) {
-            when (ch) {
-                '\\' -> append("\\\\")
-                '"' -> append("\\\"")
-                '\n' -> append("\\n")
-                '\r' -> append("\\r")
-                '\t' -> append("\\t")
-                else -> append(ch)
-            }
-        }
-    }
-}
 
 class MorphCli(
     private val doctorService: DoctorService = DoctorService(),
@@ -69,7 +55,7 @@ class MorphCli(
                 0
             }
             else -> {
-                err.println("Unknown command: $command")
+                err.line("Unknown command: $command")
                 printUsage(err)
                 2
             }
@@ -80,7 +66,7 @@ class MorphCli(
         val asJson = flags.contains("--json")
         val unknownFlags = flags.filterNot { it == "--json" }
         if (unknownFlags.isNotEmpty()) {
-            err.println("Unknown option(s) for doctor: ${unknownFlags.joinToString(", ")}")
+            err.line("Unknown option(s) for doctor: ${unknownFlags.joinToString(", ")}")
             return 2
         }
 
@@ -95,30 +81,30 @@ class MorphCli(
 
     private fun formatText(report: DoctorReport): String {
         val sb = StringBuilder()
-        sb.appendLine("Morph Doctor (offline)")
-        sb.appendLine("======================")
+        sb.line("Morph Doctor (offline)")
+        sb.line("======================")
         for (check in report.checks) {
             val tag = when (check.status) {
                 CheckStatus.PASS -> "PASS"
                 CheckStatus.WARN -> "WARN"
                 CheckStatus.FAIL -> "FAIL"
             }
-            sb.appendLine("[$tag] ${check.label}: ${check.summary}")
+            sb.line("[$tag] ${check.label}: ${check.summary}")
         }
-        sb.appendLine("----------------------")
-        sb.appendLine("Status: ${if (report.isHealthy) "HEALTHY" else "UNHEALTHY"}")
+        sb.line("----------------------")
+        sb.line("Status: ${if (report.isHealthy) "HEALTHY" else "UNHEALTHY"}")
         return sb.toString()
     }
 
     private fun formatJson(report: DoctorReport): String {
         val checksJson = report.checks.joinToString(",") { check ->
             val detailsJson = check.details.entries.joinToString(",") { (k, v) ->
-                "\"${escapeJson(k)}\":\"${escapeJson(v)}\""
+                "${jsonString(k)}:${jsonString(v)}"
             }
-            "{\"id\":\"${escapeJson(check.id)}\"," +
-                "\"label\":\"${escapeJson(check.label)}\"," +
+            "{\"id\":${jsonString(check.id)}," +
+                "\"label\":${jsonString(check.label)}," +
                 "\"status\":\"${check.status.name}\"," +
-                "\"summary\":\"${escapeJson(check.summary)}\"," +
+                "\"summary\":${jsonString(check.summary)}," +
                 "\"details\":{$detailsJson}}"
         }
         return "{\"healthy\":${report.isHealthy},\"checks\":[$checksJson]}"

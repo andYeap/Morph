@@ -25,7 +25,7 @@ internal object CodeRisks {
     private fun loadsClasses(member: String?) = member != null &&
         (member == "loadClass" || member == "findClass" || member == "findSystemClass" || member.startsWith("define"))
 
-    /** Types among [superclasses] (type to its superclass) that inherit from any class loader. */
+    /** Tipe di [superclasses] (tipe ke superclass-nya) yang mewarisi class loader apa pun. */
     fun classLoaderSubclasses(superclasses: Map<String, String?>): Set<String> = superclasses.keys.filterTo(HashSet()) {
         val seen = HashSet<String>()
         var type = superclasses[it]

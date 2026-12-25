@@ -190,9 +190,9 @@ class SecurityAuditTest {
         val withExtension = declared.copy(runtimeExtensions = mapOf("extensions/helper.mre" to extensionDex))
 
         approved(audit(mapOf("classes2.dex" to merged, path to library), withExtension))
-        // Declaring a library that this candidate does not touch opens nothing.
+        // Mendeklarasikan library yang tidak disentuh kandidat tidak membuka apa pun.
         assertRejected(audit(mapOf("classes2.dex" to merged), withExtension), "new native method")
-        // Nor does a changed library let a Patch add native methods to the app's own classes.
+        // Library yang berubah pun tidak mengizinkan method native baru di kelas milik aplikasi.
         val hooked = writeDex(dexClass(MAIN_CLASS, nativeMethod = "run"))
         val second = readDexClasses(readZip(target).getValue("classes2.dex"))
         assertRejected(
@@ -236,7 +236,7 @@ class SecurityAuditTest {
             assertRejected(extension(extensionDex(constString(host)), allowed), "network endpoint '$host'")
             assertRejected(extension(extensionDex(constString(host), socket), allowed), "network endpoint '$host'")
         }
-        // A package-like name is only a name while the new code cannot open a connection itself.
+        // Nama mirip paket hanya dianggap nama selama kode baru tidak bisa membuka koneksi sendiri.
         assertRejected(extension(extensionDex(constString("com.evil.id"), socket), allowed), "network endpoint 'com.evil.id'")
         for (name in listOf(
             "com.example.app", "androidx.core.app", "android.permission.INTERNET", "com.example.MainActivity",

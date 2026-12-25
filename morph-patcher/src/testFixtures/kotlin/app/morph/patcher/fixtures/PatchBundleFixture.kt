@@ -34,11 +34,11 @@ fun classBytes(vararg classes: KClass<*>): Map<String, ByteArray> {
     return found
 }
 
-/** A `classes.dex` that defines [classNames]; the fixtures never execute it. */
+/** `classes.dex` yang mendefinisikan [classNames]; fixture tidak pernah mengeksekusinya. */
 fun patchClassesDex(classNames: Collection<String>, extra: List<ClassDef> = emptyList(), api: Int = 26): ByteArray =
     writeDex(*(classNames.map { dexClass("L${it.replace('.', '/')};") } + extra).toTypedArray(), api = api)
 
-/** The patch class index: one concrete Patch class per line. */
+/** Indeks kelas patch: satu kelas Patch konkret per baris. */
 fun patchClassIndex(patchClasses: Map<String, ByteArray>): ByteArray = patchClasses.keys.filter { name ->
     val type = Class.forName(name, false, PatchBundleSpec::class.java.classLoader)
     MorphPatch::class.java.isAssignableFrom(type) && !type.isInterface && !Modifier.isAbstract(type.modifiers)
@@ -58,7 +58,7 @@ data class PatchBundleSpec(
     val allowedNetworkHosts: List<String> = emptyList(),
     val allowedClassPrefixes: List<String> = listOf("com.example.extension"),
     val minPatcherEngineVersion: String = "0.1.0",
-    /** Extra classes of the bundle's own `classes.dex`. */
+    /** Kelas tambahan di `classes.dex` milik bundel. */
     val extraDexClasses: List<ClassDef> = emptyList(),
     /** Defaults to one class per Runtime Extension. */
     val maxAddedClasses: Int? = null,
@@ -92,9 +92,9 @@ data class PatchBundleSpec(
                 zip.write(bytes)
                 zip.closeEntry()
             }
-            put("manifest.json", manifestJson().toByteArray())
-            patchClasses.forEach { (name, bytes) -> put("${name.replace('.', '/')}.class", bytes) }
             val extras = runtimeExtensions + undeclaredEntries
+            if ("manifest.json" !in extras) put("manifest.json", manifestJson().toByteArray())
+            patchClasses.forEach { (name, bytes) -> put("${name.replace('.', '/')}.class", bytes) }
             if ("classes.dex" !in extras) put("classes.dex", patchClassesDex(patchClasses.keys, extraDexClasses))
             if ("patches.idx" !in extras) put("patches.idx", patchClassIndex(patchClasses))
             extras.forEach { (name, bytes) -> put(name, bytes) }

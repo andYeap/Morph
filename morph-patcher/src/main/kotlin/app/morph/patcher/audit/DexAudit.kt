@@ -1,5 +1,7 @@
 package app.morph.patcher.audit
 
+import app.morph.patcher.io.Digests
+import app.morph.patcher.io.Archives
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.dexbacked.DexBackedDexFile
 import com.android.tools.smali.dexlib2.iface.Annotation
@@ -34,7 +36,6 @@ import com.android.tools.smali.dexlib2.iface.value.MethodTypeEncodedValue
 import com.android.tools.smali.dexlib2.iface.value.StringEncodedValue
 import com.android.tools.smali.dexlib2.iface.value.TypeEncodedValue
 import java.io.ByteArrayInputStream
-import java.security.MessageDigest
 
 /** A type or a member named by changed code. [member] is null for a plain type reference. */
 internal data class CodeSymbol(val type: String, val member: String?, val site: String)
@@ -48,7 +49,7 @@ internal class DexAuditResult(
     /** String literal to the first place that holds it. */
     val strings: Map<String, String>,
     val findings: List<String>,
-    /** Candidate classes that are class loaders by inheritance. */
+    /** Kelas kandidat yang menjadi class loader lewat pewarisan. */
     val classLoaderSubclasses: Set<String>,
 )
 
@@ -86,20 +87,15 @@ internal object DexAudit {
 
     /** `classes.dex`, `classes2.dex`, and so on until the first gap: what Android actually loads. */
     private fun loadOrder(entries: Map<String, ByteArray>): List<String> = buildList {
-        var name = "classes.dex"
-        var index = 1
-        while (name in entries) {
-            add(name)
-            index++
-            name = "classes$index.dex"
-        }
+        var index = 0
+        while (Archives.dexEntryName(index) in entries) add(Archives.dexEntryName(index++))
     }
 
     private fun load(entries: Map<String, ByteArray>): Map<String, Loaded> {
         val classes = LinkedHashMap<String, Loaded>()
         for (name in loadOrder(entries)) {
             val bytes = entries.getValue(name)
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            val digest = Digests.sha256Hex(bytes)
             for (definition in DexBackedDexFile.fromInputStream(null, ByteArrayInputStream(bytes)).classes) {
                 classes.putIfAbsent(definition.type, Loaded(digest, definition))
             }

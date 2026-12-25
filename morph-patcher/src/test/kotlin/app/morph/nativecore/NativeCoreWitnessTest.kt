@@ -11,8 +11,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * REA is the independent binary witness for the Native Core build artifact (Issue #2). REA is a
- * test tool only and is never part of the client runtime.
+ * REA adalah saksi biner independen untuk artefak build Native Core (Issue #2). REA hanya alat uji
+ * dan tidak pernah menjadi bagian runtime klien.
  */
 class NativeCoreWitnessTest {
     private val library = Path.of(System.getProperty("morph.native.library.path"))
@@ -55,7 +55,7 @@ class NativeCoreWitnessTest {
         assertEquals("enabled", properties["stripped"])
 
         val dependencies = rea("inspect-elf-dependencies", work)
-        // A shared object is position independent by type (ET_DYN); REA reports PIE for executables only.
+        // Shared object sudah position independent lewat tipenya (ET_DYN); REA hanya melaporkan PIE untuk executable.
         assertEquals("shared", dependencies.text("type_name"))
         assertTrue("BIND_NOW" in dependencies.obj("dynamic").obj("flags").items("names").map { (it as JsonValue.Str).value })
         val needed = dependencies.objects("needed").map { it.text("name") }
@@ -66,8 +66,8 @@ class NativeCoreWitnessTest {
     @Test
     fun `REA finds only toolchain initializers`(@TempDir work: Path) {
         val kinds = rea("inspect-native-initializers", work).objects("entries").map { it.text("kind") }
-        // crtstuff's frame_dummy and the Rust standard library's argv capture. Anything more would be
-        // a constructor added by this project or by a dependency.
+        // frame_dummy milik crtstuff dan penangkap argv milik standard library Rust. Selebihnya berarti
+        // konstruktor tambahan dari proyek ini atau dependensinya.
         assertEquals(2, kinds.count { it == "init_array" }, "$kinds")
         assertEquals(0, kinds.count { it == "preinit_array" }, "$kinds")
     }

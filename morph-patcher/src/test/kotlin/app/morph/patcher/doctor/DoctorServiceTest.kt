@@ -76,6 +76,7 @@ class DoctorServiceTest {
         assertTrue(report.isHealthy)
         val adbCheck = report.checks.first { it.id == "adb" }
         assertEquals(CheckStatus.WARN, adbCheck.status)
+        assertTrue("ANDROID_HOME" in adbCheck.summary, adbCheck.summary)
     }
 
     @Test

@@ -1,5 +1,6 @@
 package app.morph.patcher.audit
 
+import app.morph.patcher.io.Digests
 import app.morph.patcher.bundle.DeclaredCapabilities
 import app.morph.patcher.engine.PatchedApkCandidate
 import app.morph.patcher.engine.SecurityAuditGate
@@ -7,7 +8,6 @@ import app.morph.patcher.engine.SecurityAuditVerdict
 import app.morph.patcher.io.Archives
 import app.morph.patcher.signing.SecurityAuditMetadata
 import java.io.ByteArrayInputStream
-import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
@@ -123,18 +123,7 @@ class SecurityAudit : SecurityAuditGate {
         return Archives.readEntry(zip, entry, MAX_PARSED_ENTRY_BYTES)
     }
 
-    private fun sha256(zip: ZipFile, entry: ZipEntry): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        zip.getInputStream(entry).use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
+    private fun sha256(zip: ZipFile, entry: ZipEntry): String = zip.getInputStream(entry).use(Digests::sha256Hex)
 
     /** A Patch can only rewrite DEX, resources, and the Manifest; every other entry must be untouched. */
     private fun checkOtherEntries(
@@ -259,7 +248,7 @@ class SecurityAudit : SecurityAuditGate {
         val declared = capabilities.allowedNetworkHosts.mapNotNull(NetworkLiterals::declaredHost).toSet()
         val hosts = sortedSetOf<String>()
         for ((text, site) in strings) {
-            // A resource string is data the app itself may use as a host.
+            // String resource adalah data yang bisa dipakai aplikasi sendiri sebagai host.
             for (endpoint in NetworkLiterals.find(text, namesAllowed = !usesNetwork && site != RESOURCES)) {
                 if (endpoint.host != null && endpoint.host in declared) {
                     hosts += endpoint.host
@@ -277,8 +266,8 @@ class SecurityAudit : SecurityAuditGate {
         capabilities: DeclaredCapabilities,
         findings: MutableSet<String>,
     ) {
-        // The Capability Manifest cannot say which class may use which library, so a native method is
-        // only accepted in a newly added class, and only when a declared library arrives with it.
+        // Capability Manifest tidak bisa menyatakan kelas mana memakai library mana, jadi method native
+        // hanya diterima di kelas yang baru ditambahkan dan hanya bila library terdeklarasi ikut datang.
         val bringsLibrary = libraries.any { it.change != "removed" && it.path in capabilities.allowedNativeLibraries }
         val added = dex.addedClasses.toSet()
         for (symbol in dex.symbols) {
