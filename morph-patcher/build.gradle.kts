@@ -2,6 +2,7 @@ import org.gradle.api.GradleException
 
 plugins {
     kotlin("jvm")
+    `java-test-fixtures`
 }
 
 kotlin {
@@ -37,6 +38,14 @@ dependencies {
     implementation("org.bouncycastle:bcpkix-jdk18on:1.79")
     implementation("com.android.tools.build:apksig:8.8.0")
     implementation("io.github.reandroid:ARSCLib:1.4.0")
+    implementation("com.android.tools.smali:smali-dexlib2:3.0.9")
+    implementation("org.ow2.asm:asm:9.7.1")
+
+    // Synthetic Target APKs, Patch Bundles, and Patches shared with morph-cli tests.
+    testFixturesImplementation("org.bouncycastle:bcpkix-jdk18on:1.79")
+    testFixturesImplementation("com.android.tools.build:apksig:8.8.0")
+    testFixturesImplementation("io.github.reandroid:ARSCLib:1.4.0")
+    testFixturesImplementation("com.android.tools.smali:smali-dexlib2:3.0.9")
 
     testImplementation(kotlin("test"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")

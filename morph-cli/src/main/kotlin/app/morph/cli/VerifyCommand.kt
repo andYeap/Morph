@@ -99,7 +99,7 @@ internal class VerifyCommand(
                 "(present=${report.auditReport.present}, source=${report.auditReport.source ?: "none"})"
         )
         report.auditReport.metadata?.let { meta ->
-            appendLine("  Package: ${meta.targetPackage} status=${meta.status} unsignedBundle=${meta.unsignedBundle}")
+            appendLine("  Package: ${meta.targetPackage} status=${meta.status} unsigned=${meta.unsignedBundle}")
         }
         if (report.errors.isNotEmpty()) {
             appendLine("Errors:")
@@ -136,7 +136,7 @@ internal class VerifyCommand(
             if (meta != null) {
                 append(",\"status\":\"${escapeJson(meta.status)}\"")
                 append(",\"targetPackage\":\"${escapeJson(meta.targetPackage)}\"")
-                append(",\"unsignedBundle\":${meta.unsignedBundle}")
+                append(",\"unsigned\":${meta.unsignedBundle}")
             }
             append("}")
         }

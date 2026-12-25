@@ -3,14 +3,17 @@ compile_error!("Morph Native Core requires a 64-bit target architecture.");
 
 pub mod bundle_guard;
 pub mod crypto;
+pub mod dex_stripper;
 pub mod repack;
 pub mod vault;
 
 use bundle_guard::{BundleGuardError, ZipLimits};
+use dex_stripper::DexStripError;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jbyteArray, jstring};
 use jni::JNIEnv;
 use repack::RepackError;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use vault::VaultError;
 use zeroize::Zeroizing;
@@ -344,7 +347,9 @@ pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeSignPatc
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeVerifyPatchBundle<'local>(
+pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeVerifyPatchBundle<
+    'local,
+>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     path: JString<'local>,
@@ -391,6 +396,60 @@ pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeVerifyPa
         Ok(report) => new_jstring(&mut env, &report.to_json()),
         Err(e) => {
             throw_bundle_guard_error(&mut env, e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+fn throw_dex_strip_error(env: &mut JNIEnv<'_>, err: DexStripError) {
+    throw_java_exception(env, "java/lang/IllegalArgumentException", &err.to_string());
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeStripDexClasses<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    dex_bytes: JByteArray<'local>,
+    descriptors_newline: JString<'local>,
+) -> jbyteArray {
+    let mut buf = match env.convert_byte_array(&dex_bytes) {
+        Ok(b) => b,
+        Err(e) => {
+            throw_java_exception(
+                &mut env,
+                "java/lang/IllegalArgumentException",
+                &e.to_string(),
+            );
+            return std::ptr::null_mut();
+        }
+    };
+    // GetStringUTFChars mengembalikan MUTF-8, encoding yang sama dengan string_data_item DEX.
+    let descriptors: Vec<u8> = match env.get_string(&descriptors_newline) {
+        Ok(s) => s.to_bytes().to_vec(),
+        Err(e) => {
+            throw_java_exception(
+                &mut env,
+                "java/lang/IllegalArgumentException",
+                &e.to_string(),
+            );
+            return std::ptr::null_mut();
+        }
+    };
+    let targets: HashSet<&[u8]> = descriptors
+        .split(|&b| b == b'\n')
+        .filter(|line| !line.is_empty())
+        .collect();
+
+    match dex_stripper::strip_dex_classes_in_place(&mut buf, &targets) {
+        Ok(_stats) => match env.byte_array_from_slice(&buf) {
+            Ok(arr) => arr.into_raw(),
+            Err(e) => {
+                throw_java_exception(&mut env, "java/lang/IllegalStateException", &e.to_string());
+                std::ptr::null_mut()
+            }
+        },
+        Err(e) => {
+            throw_dex_strip_error(&mut env, e);
             std::ptr::null_mut()
         }
     }

@@ -35,7 +35,7 @@ data class SecurityAuditMetadata(
         append("\"schemaVersion\":$schemaVersion,")
         append("\"status\":\"${escapeJson(status)}\",")
         append("\"targetPackage\":\"${escapeJson(targetPackage)}\",")
-        append("\"unsignedBundle\":$unsignedBundle,")
+        append("\"unsigned\":$unsignedBundle,")
         if (signerCertificateSha256 != null) {
             append("\"signerCertificateSha256\":\"${escapeJson(signerCertificateSha256)}\",")
         }
@@ -53,7 +53,7 @@ data class SecurityAuditMetadata(
             val schemaVersion = extractInt(json, "schemaVersion")
             val status = extractString(json, "status")
             val targetPackage = extractString(json, "targetPackage")
-            val unsignedBundle = extractBoolean(json, "unsignedBundle")
+            val unsignedBundle = extractBoolean(json, "unsigned")
             val signerCert = extractOptionalString(json, "signerCertificateSha256")
             val apkSha256 = extractOptionalString(json, "apkSha256")
             val generatedAt = extractString(json, "generatedAt")

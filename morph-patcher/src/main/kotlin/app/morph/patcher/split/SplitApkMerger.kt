@@ -46,11 +46,15 @@ class SplitApkMerger(
      * Extracts and validates a Split APK Bundle (`.apks`, `.apkm`, `.xapk`), verifies that all
      * member split APKs carry an identical valid signing certificate set, and merges them into
      * a single standalone Target APK via ARSCLib.
+     *
+     * [beforeMerge] receives the extracted members and their shared certificate set, so callers can
+     * reject the source before ARSCLib parses it.
      */
     fun merge(
         splitBundlePath: Path,
         outputApkPath: Path,
         minSdkVersion: Int = 24,
+        beforeMerge: (members: List<Path>, certificateSha256: Set<String>) -> Unit = { _, _ -> },
     ): SplitMergeResult {
         val normalizedInput = splitBundlePath.toAbsolutePath().normalize()
         require(Files.isRegularFile(normalizedInput)) {
@@ -74,6 +78,7 @@ class SplitApkMerger(
             }
 
             val consistentCertSet = verifyConsistentCertificates(extractedApks, minSdkVersion)
+            beforeMerge(extractedApks, consistentCertSet)
 
             val tmpOut = normalizedOut.parent.resolve(".morph-merged-${UUID.randomUUID()}.tmp")
             try {
