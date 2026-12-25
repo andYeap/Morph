@@ -54,6 +54,7 @@ class MorphCli(
             "doctor" -> runDoctor(args.drop(1))
             "keyring" -> KeyringCommands(keyringStoreProvider, out, err).execute(args.drop(1))
             "keystore" -> KeystoreCommands(keystoreVaultProvider, envProvider, stdin, out, err).execute(args.drop(1))
+            "inspect" -> InspectCommand(keyringStoreProvider, out, err).execute(args.drop(1))
             "-h", "--help", "help" -> {
                 printUsage()
                 0
@@ -125,6 +126,7 @@ class MorphCli(
         stream.println("  doctor [--json]                              Verify Native Core, 64-bit ABI, JVM, ADB, XDG dirs, and lockfiles offline")
         stream.println("  keyring <keygen|add|list|remove> [options]   Manage Trusted Keyring Ed25519 public keys")
         stream.println("  keystore <init|info|export|verify> [options] Manage encrypted Device Keystore Vault")
+        stream.println("  inspect <path> [options]                     Inspect Target APK or Patch Bundle (.mrp) safely without executing patches")
         stream.println("  version                                      Print CLI version")
         stream.println("  help                                         Show this message")
     }

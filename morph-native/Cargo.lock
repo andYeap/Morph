@@ -332,9 +332,11 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "argon2",
+ "base64ct",
  "ed25519-dalek",
  "getrandom",
  "jni",
+ "sha2",
  "zeroize",
 ]
 
