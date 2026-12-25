@@ -3,12 +3,14 @@ compile_error!("Morph Native Core requires a 64-bit target architecture.");
 
 pub mod bundle_guard;
 pub mod crypto;
+pub mod repack;
 pub mod vault;
 
 use bundle_guard::{BundleGuardError, ZipLimits};
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jbyteArray, jstring};
 use jni::JNIEnv;
+use repack::RepackError;
 use std::path::PathBuf;
 use vault::VaultError;
 use zeroize::Zeroizing;
@@ -59,6 +61,17 @@ fn throw_vault_error(env: &mut JNIEnv<'_>, err: VaultError) {
         }
         VaultError::IoFailure(_) => "java/io/IOException",
         VaultError::CryptoFailure(_) => "java/lang/IllegalStateException",
+    };
+    throw_java_exception(env, class, &err.to_string());
+}
+
+fn throw_repack_error(env: &mut JNIEnv<'_>, err: RepackError) {
+    let class = match err {
+        RepackError::Io(_) => "java/io/IOException",
+        RepackError::UnsafeEntryPath(_) => "java/lang/SecurityException",
+        RepackError::InvalidZip(_) | RepackError::UnsupportedCompression(_, _) => {
+            "java/lang/IllegalArgumentException"
+        }
     };
     throw_java_exception(env, class, &err.to_string());
 }
@@ -236,6 +249,55 @@ pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeReadVaul
         },
         Err(e) => {
             throw_vault_error(&mut env, e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeRepackApk<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    input_path: JString<'local>,
+    output_path: JString<'local>,
+    strip_signatures: jboolean,
+) -> jstring {
+    let Some(in_str) = read_jstring(&mut env, &input_path) else {
+        return std::ptr::null_mut();
+    };
+    let Some(out_str) = read_jstring(&mut env, &output_path) else {
+        return std::ptr::null_mut();
+    };
+
+    match repack::repack_apk(
+        &PathBuf::from(in_str),
+        &PathBuf::from(out_str),
+        strip_signatures != 0,
+    ) {
+        Ok(summary) => new_jstring(&mut env, &repack::format_repack_summary_json(&summary)),
+        Err(e) => {
+            throw_repack_error(&mut env, e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeVerifyApkAlignment<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    apk_path: JString<'local>,
+) -> jstring {
+    let Some(path_str) = read_jstring(&mut env, &apk_path) else {
+        return std::ptr::null_mut();
+    };
+
+    match repack::verify_apk_alignment(&PathBuf::from(path_str)) {
+        Ok(report) => new_jstring(&mut env, &repack::format_alignment_report_json(&report)),
+        Err(e) => {
+            throw_repack_error(&mut env, e);
             std::ptr::null_mut()
         }
     }

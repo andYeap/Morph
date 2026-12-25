@@ -36,6 +36,7 @@ dependencies {
     implementation("org.bouncycastle:bcprov-jdk18on:1.79")
     implementation("org.bouncycastle:bcpkix-jdk18on:1.79")
     implementation("com.android.tools.build:apksig:8.8.0")
+    implementation("io.github.reandroid:ARSCLib:1.4.0")
 
     testImplementation(kotlin("test"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")

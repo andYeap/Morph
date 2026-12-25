@@ -456,10 +456,30 @@ class DeviceKeystoreVault(
     }
 
     private fun extractJsonString(json: String, field: String): String {
-        val regex = Regex(""""${Regex.escape(field)}"\s*:\s*"((?:[^"\\]|\\.)*)"""")
-        val match = regex.find(json)
+        val keyMatch = Regex(""""${Regex.escape(field)}"\s*:\s*"""").find(json)
             ?: throw SecurityException("Malformed vault payload: missing field '$field'")
-        return unescapeJson(match.groupValues[1])
+        val sb = StringBuilder()
+        var i = keyMatch.range.last + 1
+        while (i < json.length) {
+            val ch = json[i]
+            if (ch == '\\' && i + 1 < json.length) {
+                when (val next = json[i + 1]) {
+                    '\\' -> sb.append('\\')
+                    '"' -> sb.append('"')
+                    'n' -> sb.append('\n')
+                    'r' -> sb.append('\r')
+                    't' -> sb.append('\t')
+                    else -> sb.append(next)
+                }
+                i += 2
+            } else if (ch == '"') {
+                return sb.toString()
+            } else {
+                sb.append(ch)
+                i++
+            }
+        }
+        throw SecurityException("Malformed vault payload: unterminated string for field '$field'")
     }
 
     private fun escapeJson(value: String): String {

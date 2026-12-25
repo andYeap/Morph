@@ -7,6 +7,7 @@ import app.morph.patcher.doctor.DoctorReport
 import app.morph.patcher.doctor.DoctorService
 import app.morph.patcher.keyring.TrustedKeyringStore
 import app.morph.patcher.keystore.DeviceKeystoreVault
+import app.morph.patcher.verify.PatchedApkVerifier
 import java.io.InputStream
 import java.io.PrintStream
 import kotlin.system.exitProcess
@@ -35,6 +36,7 @@ class MorphCli(
     private val keystoreVaultProvider: () -> DeviceKeystoreVault = {
         DeviceKeystoreVault(dataDir = MorphPaths.resolveDataDir())
     },
+    private val apkVerifierProvider: () -> PatchedApkVerifier = { PatchedApkVerifier() },
     private val envProvider: () -> Map<String, String> = { System.getenv() },
     private val stdin: InputStream = System.`in`,
     private val out: PrintStream = System.out,
@@ -54,6 +56,7 @@ class MorphCli(
             "doctor" -> runDoctor(args.drop(1))
             "keyring" -> KeyringCommands(keyringStoreProvider, out, err).execute(args.drop(1))
             "keystore" -> KeystoreCommands(keystoreVaultProvider, envProvider, stdin, out, err).execute(args.drop(1))
+            "verify" -> VerifyCommand(apkVerifierProvider, out, err).execute(args.drop(1))
             "inspect" -> InspectCommand(keyringStoreProvider, out, err).execute(args.drop(1))
             "-h", "--help", "help" -> {
                 printUsage()
@@ -126,6 +129,7 @@ class MorphCli(
         stream.println("  doctor [--json]                              Verify Native Core, 64-bit ABI, JVM, ADB, XDG dirs, and lockfiles offline")
         stream.println("  keyring <keygen|add|list|remove> [options]   Manage Trusted Keyring Ed25519 public keys")
         stream.println("  keystore <init|info|export|verify> [options] Manage encrypted Device Keystore Vault")
+        stream.println("  verify <apk> [--json] [--audit-report <p>]   Verify APK v2/v3 signature, 16 KiB .so alignment, and Security Audit")
         stream.println("  inspect <path> [options]                     Inspect Target APK or Patch Bundle (.mrp) safely without executing patches")
         stream.println("  version                                      Print CLI version")
         stream.println("  help                                         Show this message")
