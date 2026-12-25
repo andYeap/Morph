@@ -1,5 +1,6 @@
 package app.morph.cli
 
+import app.morph.patcher.fixtures.Rea
 import app.morph.patcher.fixtures.patchClassesDex
 import app.morph.patcher.bundle.PatchBundleInspector
 import app.morph.patcher.keyring.TrustedKeyringStore
@@ -276,19 +277,9 @@ class InspectCliE2eTest {
         assertNotEquals(0, badRes.exitCode, "Mismatched Source Certificate Pin must fail")
         assertTrue(badRes.stderr.contains("mismatch", ignoreCase = true), badRes.stderr)
 
-        // 3. Cross-check with independent REA binary witness if present
-        val reaBin = File("/home/nganu/.local/bin/rea")
-        if (reaBin.isFile && reaBin.canExecute()) {
-            val proc = ProcessBuilder(
-                reaBin.absolutePath,
-                "inspect-apk-signature",
-                signedApk.toAbsolutePath().toString(),
-                "--json",
-            ).redirectErrorStream(true).start()
-            val reaJson = proc.inputStream.readBytes().toString(StandardCharsets.UTF_8)
-            assertEquals(0, proc.waitFor(), "REA failed:\n$reaJson")
-            assertTrue(reaJson.lowercase().contains(expectedSha256), "REA output missing $expectedSha256:\n$reaJson")
-        }
+        // 3. Cross-check with independent REA binary witness
+        val reaJson = Rea.run("inspect-apk-signature", "${signedApk.toAbsolutePath()}")
+        assertTrue(reaJson.lowercase().contains(expectedSha256), "REA output missing $expectedSha256:\n$reaJson")
     }
 
     private fun buildMinimalBinaryManifest(packageName: String, versionName: String, versionCode: Int): ByteArray {

@@ -1,9 +1,9 @@
 package app.morph.nativecore
 
+import app.morph.patcher.fixtures.Rea
 import app.morph.patcher.bundle.JsonValue
 import app.morph.patcher.bundle.SimpleJson
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.io.TempDir
 import java.lang.reflect.Modifier
 import java.nio.file.Files
 import java.nio.file.Path
@@ -18,13 +18,8 @@ class NativeCoreWitnessTest {
     private val library = Path.of(System.getProperty("morph.native.library.path"))
     private val workspace = Path.of(System.getProperty("morph.workspace.root"))
 
-    private fun rea(operation: String, work: Path): JsonValue.Obj {
-        val log = work.resolve("$operation.json").toFile()
-        val process = ProcessBuilder("/home/nganu/.local/bin/rea", operation, "$library", "--json")
-            .redirectOutput(log).redirectError(work.resolve("rea.err").toFile()).start()
-        assertEquals(0, process.waitFor(), "rea $operation failed: ${log.readText()}")
-        return (SimpleJson.parse(log.readText()) as JsonValue.Obj).obj("normalized_result")
-    }
+    private fun rea(operation: String): JsonValue.Obj =
+        (SimpleJson.parse(Rea.run(operation, "$library")) as JsonValue.Obj).obj("normalized_result")
 
     private fun JsonValue.Obj.obj(name: String) = entries.getValue(name) as JsonValue.Obj
     private fun JsonValue.Obj.items(name: String) = (entries.getValue(name) as JsonValue.Arr).items
@@ -32,11 +27,11 @@ class NativeCoreWitnessTest {
     private fun JsonValue.Obj.text(name: String) = (entries.getValue(name) as JsonValue.Str).value
 
     @Test
-    fun `REA reads cargo-auditable metadata that matches the lockfile`(@TempDir work: Path) {
+    fun `REA reads cargo-auditable metadata that matches the lockfile`() {
         val locked = Regex("""name = "([^"]+)"\nversion = "([^"]+)"""")
             .findAll(Files.readString(workspace.resolve("morph-native/Cargo.lock")))
             .map { it.groupValues[1] to it.groupValues[2] }.toSet()
-        val embedded = rea("inspect-rust-binary", work).obj("auditable_metadata").objects("packages")
+        val embedded = rea("inspect-rust-binary").obj("auditable_metadata").objects("packages")
             .map { it.text("name") to it.text("version") }
 
         assertTrue(embedded.isNotEmpty() && locked.containsAll(embedded), "not in Cargo.lock: ${embedded - locked}")
@@ -45,8 +40,8 @@ class NativeCoreWitnessTest {
     }
 
     @Test
-    fun `REA sees a hardened shared object with minimal dependencies`(@TempDir work: Path) {
-        val properties = rea("inspect-binary-hardening", work).objects("images").single().objects("rows")
+    fun `REA sees a hardened shared object with minimal dependencies`() {
+        val properties = rea("inspect-binary-hardening").objects("images").single().objects("rows")
             .associate { it.text("property") to it.text("state") }
         assertEquals("enabled", properties["nx"])
         assertEquals("enabled", properties["relro"])
@@ -54,7 +49,7 @@ class NativeCoreWitnessTest {
         assertEquals("disabled", properties["runpath"])
         assertEquals("enabled", properties["stripped"])
 
-        val dependencies = rea("inspect-elf-dependencies", work)
+        val dependencies = rea("inspect-elf-dependencies")
         // Shared object sudah position independent lewat tipenya (ET_DYN); REA hanya melaporkan PIE untuk executable.
         assertEquals("shared", dependencies.text("type_name"))
         assertTrue("BIND_NOW" in dependencies.obj("dynamic").obj("flags").items("names").map { (it as JsonValue.Str).value })
@@ -64,8 +59,8 @@ class NativeCoreWitnessTest {
     }
 
     @Test
-    fun `REA finds only toolchain initializers`(@TempDir work: Path) {
-        val kinds = rea("inspect-native-initializers", work).objects("entries").map { it.text("kind") }
+    fun `REA finds only toolchain initializers`() {
+        val kinds = rea("inspect-native-initializers").objects("entries").map { it.text("kind") }
         // frame_dummy milik crtstuff dan penangkap argv milik standard library Rust. Selebihnya berarti
         // konstruktor tambahan dari proyek ini atau dependensinya.
         assertEquals(2, kinds.count { it == "init_array" }, "$kinds")
@@ -73,11 +68,11 @@ class NativeCoreWitnessTest {
     }
 
     @Test
-    fun `REA sees exactly the JNI bridge functions exported`(@TempDir work: Path) {
+    fun `REA sees exactly the JNI bridge functions exported`() {
         val bridge = Class.forName("app.morph.nativecore.NativeCoreBridge").declaredMethods
             .filter { Modifier.isNative(it.modifiers) }
             .map { "Java_app_morph_nativecore_NativeCoreBridge_${it.name}" }.toSet()
-        val exported = rea("inspect-native-exports", work).objects("exports").map { it.text("name") }
+        val exported = rea("inspect-native-exports").objects("exports").map { it.text("name") }
 
         assertEquals(bridge, exported.toSet())
     }

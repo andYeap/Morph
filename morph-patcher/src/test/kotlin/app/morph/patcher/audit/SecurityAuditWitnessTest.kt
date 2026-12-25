@@ -1,5 +1,6 @@
 package app.morph.patcher.audit
 
+import app.morph.patcher.fixtures.Rea
 import app.morph.patcher.engine.SecurityAuditVerdict
 import app.morph.patcher.fixtures.DeveloperSigner
 import app.morph.patcher.fixtures.PatchBundleSpec
@@ -38,13 +39,7 @@ class SecurityAuditWitnessTest {
         target = TargetApkSpec(extraEntries = emptyMap()).writeTo(dir.resolve("target.apk"), DeveloperSigner())
     }
 
-    private fun rea(operation: String, artifact: Path): String {
-        val log = Files.createTempFile(dir, "rea", ".json")
-        val process = ProcessBuilder("/home/nganu/.local/bin/rea", operation, "$artifact", "--json")
-            .redirectOutput(log.toFile()).redirectError(dir.resolve("rea.err").toFile()).start()
-        assertEquals(0, process.waitFor(), "rea $operation failed: ${Files.readString(log)}")
-        return Files.readString(log)
-    }
+    private fun rea(operation: String, artifact: Path): String = Rea.run(operation, "$artifact")
 
     private fun audit(candidate: Path, spec: PatchBundleSpec = this.spec) =
         SecurityAudit().audit(auditCandidate(target, candidate, spec))
