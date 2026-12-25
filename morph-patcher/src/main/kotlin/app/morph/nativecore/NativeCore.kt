@@ -1,6 +1,7 @@
 package app.morph.nativecore
 
 import java.io.File
+import java.nio.file.Path
 
 data class NativeCoreInfo(
     val version: String,
@@ -9,12 +10,36 @@ data class NativeCoreInfo(
     val libraryPath: String?,
 )
 
+class Ed25519Keypair(
+    val privateSeed: ByteArray,
+    val publicKey: ByteArray,
+) {
+    fun zeroize() {
+        privateSeed.fill(0)
+    }
+}
+
 object NativeCoreBridge {
     @JvmStatic
     external fun nativeVersion(): String
 
     @JvmStatic
     external fun nativeAbi(): String
+
+    @JvmStatic
+    external fun nativeGenerateEd25519Keypair(): ByteArray
+
+    @JvmStatic
+    external fun nativeEncryptVault(plaintext: ByteArray, passphrase: ByteArray): ByteArray
+
+    @JvmStatic
+    external fun nativeDecryptVault(sealed: ByteArray, passphrase: ByteArray): ByteArray
+
+    @JvmStatic
+    external fun nativeWriteVaultFile(path: String, plaintext: ByteArray, passphrase: ByteArray)
+
+    @JvmStatic
+    external fun nativeReadVaultFile(path: String, passphrase: ByteArray): ByteArray
 }
 
 object NativeCore {
@@ -40,6 +65,57 @@ object NativeCore {
             is64Bit = abi in SUPPORTED_64BIT_ABIS,
             libraryPath = loadedLibraryPath,
         )
+    }
+
+    fun generateEd25519Keypair(explicitLibraryPath: String? = null): Ed25519Keypair {
+        ensureLoaded(explicitLibraryPath)
+        val raw = NativeCoreBridge.nativeGenerateEd25519Keypair()
+        try {
+            check(raw.size == 64) { "Expected 64-byte Ed25519 keypair from Native Core, got ${raw.size}" }
+            return Ed25519Keypair(
+                privateSeed = raw.copyOfRange(0, 32),
+                publicKey = raw.copyOfRange(32, 64),
+            )
+        } finally {
+            raw.fill(0)
+        }
+    }
+
+    fun encryptVault(
+        plaintext: ByteArray,
+        passphrase: ByteArray,
+        explicitLibraryPath: String? = null,
+    ): ByteArray {
+        ensureLoaded(explicitLibraryPath)
+        return NativeCoreBridge.nativeEncryptVault(plaintext, passphrase)
+    }
+
+    fun decryptVault(
+        sealed: ByteArray,
+        passphrase: ByteArray,
+        explicitLibraryPath: String? = null,
+    ): ByteArray {
+        ensureLoaded(explicitLibraryPath)
+        return NativeCoreBridge.nativeDecryptVault(sealed, passphrase)
+    }
+
+    fun writeVaultFile(
+        path: Path,
+        plaintext: ByteArray,
+        passphrase: ByteArray,
+        explicitLibraryPath: String? = null,
+    ) {
+        ensureLoaded(explicitLibraryPath)
+        NativeCoreBridge.nativeWriteVaultFile(path.toAbsolutePath().toString(), plaintext, passphrase)
+    }
+
+    fun readVaultFile(
+        path: Path,
+        passphrase: ByteArray,
+        explicitLibraryPath: String? = null,
+    ): ByteArray {
+        ensureLoaded(explicitLibraryPath)
+        return NativeCoreBridge.nativeReadVaultFile(path.toAbsolutePath().toString(), passphrase)
     }
 
     @Synchronized

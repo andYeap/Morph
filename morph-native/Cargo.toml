@@ -11,6 +11,11 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 jni = { version = "0.21.1", default-features = false }
+ed25519-dalek = { version = "2.2.0", default-features = false, features = ["std", "zeroize"] }
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "std"] }
+aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc", "zeroize"] }
+zeroize = { version = "1.9.2", features = ["derive"] }
+getrandom = "0.2.17"
 
 [profile.release]
 opt-level = "s"

@@ -1,6 +1,12 @@
 {
   global:
-    Java_app_morph_*;
+    Java_app_morph_nativecore_NativeCoreBridge_nativeVersion;
+    Java_app_morph_nativecore_NativeCoreBridge_nativeAbi;
+    Java_app_morph_nativecore_NativeCoreBridge_nativeGenerateEd25519Keypair;
+    Java_app_morph_nativecore_NativeCoreBridge_nativeEncryptVault;
+    Java_app_morph_nativecore_NativeCoreBridge_nativeDecryptVault;
+    Java_app_morph_nativecore_NativeCoreBridge_nativeWriteVaultFile;
+    Java_app_morph_nativecore_NativeCoreBridge_nativeReadVaultFile;
   local:
     *;
 };
