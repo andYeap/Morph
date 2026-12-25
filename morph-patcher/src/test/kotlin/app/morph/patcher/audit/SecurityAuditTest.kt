@@ -164,6 +164,51 @@ class SecurityAuditTest {
     }
 
     @Test
+    fun `loading classes through a ClassLoader subclass is refused`() {
+        val loader = "Lcom/example/extension/Loader;"
+        val base = "Lcom/example/extension/Base;"
+        val two = spec.copy(maxAddedClasses = 3)
+        for (member in listOf("loadClass", "defineClass", "findSystemClass")) {
+            val dex = writeDex(
+                dexClass(base, superclass = "Ljava/lang/ClassLoader;"),
+                dexClass(loader, superclass = base),
+                dexClass("Lcom/example/extension/Helper;", listOf(invoke(loader, member)) + returnBoolean(false)),
+            )
+            assertRejected(extension(dex, two), "dynamic code loading via com.example.extension.Loader.$member")
+        }
+    }
+
+    @Test
+    fun `a native method needs a changed library and a newly added class`() {
+        val path = "lib/arm64-v8a/libnew.so"
+        val library = Files.readAllBytes(buildSharedObject(dir.resolve("native"), "clean"))
+        val declared = spec.copy(allowedNativeLibraries = listOf(path))
+        val helper = "Lcom/example/extension/Helper;"
+        val extensionDex = writeDex(dexClass(helper, nativeMethod = "run"))
+        val original = readDexClasses(readZip(target).getValue("classes2.dex"))
+        val merged = writeDex(*(original + readDexClasses(extensionDex)).toTypedArray())
+        val withExtension = declared.copy(runtimeExtensions = mapOf("extensions/helper.mre" to extensionDex))
+
+        approved(audit(mapOf("classes2.dex" to merged, path to library), withExtension))
+        // Declaring a library that this candidate does not touch opens nothing.
+        assertRejected(audit(mapOf("classes2.dex" to merged), withExtension), "new native method")
+        // Nor does a changed library let a Patch add native methods to the app's own classes.
+        val hooked = writeDex(dexClass(MAIN_CLASS, nativeMethod = "run"))
+        val second = readDexClasses(readZip(target).getValue("classes2.dex"))
+        assertRejected(
+            audit(
+                mapOf(
+                    "classes.dex" to writeDex(dexClass(PREMIUM_CLASS)),
+                    "classes2.dex" to writeDex(*(second + readDexClasses(hooked)).toTypedArray()),
+                    path to library,
+                ),
+                declared,
+            ),
+            "new native method in $MAIN_CLASS",
+        )
+    }
+
+    @Test
     fun `network literals must name a declared host`() {
         val literals = listOf(
             "https://evil.example", "HTTP://evil.example/a", "ws://evil.example", "wss://evil.example:443/x",
@@ -181,6 +226,25 @@ class SecurityAuditTest {
             approved(extension(extensionDex(constString(harmless))))
         }
         assertRejected(extension(extensionDex(invoke("Ljava/net/URL;", "openConnection"))), "network API")
+    }
+
+    @Test
+    fun `a host under any TLD is refused while class and package names still pass`() {
+        val allowed = spec.copy(allowedNetworkHosts = listOf("api.example.com"))
+        val socket = invoke("Ljava/net/Socket;", "<init>")
+        for (host in listOf("evil.me", "evil.id", "evil.app", "evil.sh", "evil.ai", "EVIL.ID", "a.evil.co.id", "xn--e1afmkfd.xn--p1ai")) {
+            assertRejected(extension(extensionDex(constString(host)), allowed), "network endpoint '$host'")
+            assertRejected(extension(extensionDex(constString(host), socket), allowed), "network endpoint '$host'")
+        }
+        // A package-like name is only a name while the new code cannot open a connection itself.
+        assertRejected(extension(extensionDex(constString("com.evil.id"), socket), allowed), "network endpoint 'com.evil.id'")
+        for (name in listOf(
+            "com.example.app", "androidx.core.app", "android.permission.INTERNET", "com.example.MainActivity",
+            "android.intent.action.VIEW", "java.lang.String", "kotlin.jvm.internal", "Ljava/lang/String;",
+        )) {
+            approved(extension(extensionDex(constString(name))))
+        }
+        approved(extension(extensionDex(constString("api.example.com"), socket), allowed))
     }
 
     @Test

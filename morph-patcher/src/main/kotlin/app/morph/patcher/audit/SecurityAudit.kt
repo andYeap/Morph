@@ -94,8 +94,8 @@ class SecurityAudit : SecurityAuditGate {
                 checkClasses(candidate, target, before, dex, capabilities, findings)
                 for ((text, site) in dex.strings) strings.putIfAbsent(text, site)
 
-                val hosts = checkNetwork(strings, capabilities, findings)
-                checkCode(dex.symbols, capabilities, findings)
+                val hosts = checkNetwork(strings, dex.symbols.any(CodeRisks::isNetworkApi), capabilities, findings)
+                checkCode(dex, libraries, capabilities, findings)
 
                 return SecurityAuditReport(
                     permissionsAdded = manifest?.permissionsAdded.orEmpty(),
@@ -254,13 +254,15 @@ class SecurityAudit : SecurityAuditGate {
 
     private fun checkNetwork(
         strings: Map<String, String>,
+        usesNetwork: Boolean,
         capabilities: DeclaredCapabilities,
         findings: MutableSet<String>,
     ): List<String> {
         val declared = capabilities.allowedNetworkHosts.mapNotNull(NetworkLiterals::declaredHost).toSet()
         val hosts = sortedSetOf<String>()
         for ((text, site) in strings) {
-            for (endpoint in NetworkLiterals.find(text)) {
+            // A resource string is data the app itself may use as a host.
+            for (endpoint in NetworkLiterals.find(text, namesAllowed = !usesNetwork && site != RESOURCES)) {
                 if (endpoint.host != null && endpoint.host in declared) {
                     hosts += endpoint.host
                 } else {
@@ -271,13 +273,22 @@ class SecurityAudit : SecurityAuditGate {
         return hosts.toList()
     }
 
-    private fun checkCode(symbols: List<CodeSymbol>, capabilities: DeclaredCapabilities, findings: MutableSet<String>) {
-        for (symbol in symbols) {
+    private fun checkCode(
+        dex: DexAuditResult,
+        libraries: List<NativeLibraryChange>,
+        capabilities: DeclaredCapabilities,
+        findings: MutableSet<String>,
+    ) {
+        // The Capability Manifest cannot say which class may use which library, so a native method is
+        // only accepted in a newly added class, and only when a declared library arrives with it.
+        val bringsLibrary = libraries.any { it.change != "removed" && it.path in capabilities.allowedNativeLibraries }
+        val added = dex.addedClasses.toSet()
+        for (symbol in dex.symbols) {
             val name = CodeRisks.describe(symbol)
-            val category = CodeRisks.forbidden(symbol)
+            val category = CodeRisks.forbidden(symbol, dex.classLoaderSubclasses)
             when {
                 category != null -> findings += "Code: $category via $name in ${symbol.site}"
-                symbol.type == "native" && capabilities.allowedNativeLibraries.isEmpty() ->
+                symbol.type == "native" && !(bringsLibrary && symbol.site.substringBefore("->") in added) ->
                     findings += "Code: new native method in ${symbol.site} without a declared native library"
                 CodeRisks.isNetworkApi(symbol) && capabilities.allowedNetworkHosts.isEmpty() ->
                     findings += "Code: network API $name in ${symbol.site} without any declared host"

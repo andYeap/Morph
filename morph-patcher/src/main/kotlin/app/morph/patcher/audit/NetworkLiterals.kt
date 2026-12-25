@@ -19,12 +19,22 @@ internal object NetworkLiterals {
     private val IPV4 = Regex("""(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\w.])""")
     private val IPV6 = Regex("""\[?([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?:%\w+)?]?(?::\d{1,5})?""")
 
-    // Deliberately short: package names (`com.example.app`) and file names (`install.sh`) must not match.
-    private const val TLDS = "com|net|org|io|co|info|biz|xyz|top|ru|cn|tk|cc|gg|ly|su|pw|onion|example|invalid|" +
-        "de|uk|fr|jp|kr|br|ir|nl|eu|dev|site|online|club|shop|tech"
-    private val BARE_DOMAIN = Regex("""(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9])?\.)+(?:$TLDS)\.?(?::\d{1,5})?(?:/\S*)?""")
+    private val TLDS: Set<String> = NetworkLiterals::class.java.getResourceAsStream("tlds.txt")!!
+        .bufferedReader().useLines { lines -> lines.filterNot { it.startsWith("#") }.toHashSet() }
 
-    fun find(text: String): List<Endpoint> {
+    /** Any host-shaped literal; whether its last label is a real top-level domain is checked against [TLDS]. */
+    private val BARE_DOMAIN = Regex("""((?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9])?\.)+([A-Za-z][A-Za-z0-9-]*))\.?(?::\d{1,5})?(?:/\S*)?""")
+
+    /** `com.example.app` and `androidx.core.app` are names written like a domain, not hosts. */
+    private val QUALIFIED_NAME = Regex(
+        """(?:com|org|net|io|app|dev|java|javax|android|androidx|dalvik|kotlin|kotlinx)(?:\.[A-Za-z_][A-Za-z0-9_]*){2,}""",
+    )
+
+    /**
+     * [namesAllowed] lets a package or class name through. It must be false when the literal can
+     * reach a network API, since `com.evil.id` is also a perfectly good host.
+     */
+    fun find(text: String, namesAllowed: Boolean): List<Endpoint> {
         val found = mutableListOf<Endpoint>()
         for (match in SCHEME.findAll(text)) {
             val scheme = match.groupValues[1].lowercase()
@@ -34,7 +44,10 @@ internal object NetworkLiterals {
         if (found.isNotEmpty() || SCHEME.containsMatchIn(text)) return found + ipv4(text)
         val trimmed = text.trim()
         val candidate = trimmed.removePrefix("//")
-        if (BARE_DOMAIN.matches(candidate)) return listOf(Endpoint(text, hostOf(candidate)))
+        val domain = BARE_DOMAIN.matchEntire(candidate)
+        if (domain != null && domain.groupValues[2].lowercase() in TLDS && !(namesAllowed && QUALIFIED_NAME.matches(trimmed))) {
+            return listOf(Endpoint(text, hostOf(candidate)))
+        }
         val ipv6 = IPV6.matchEntire(trimmed)?.groupValues?.get(1)
         if (ipv6 != null && ipv6.any { it != ':' } && ("::" in ipv6 || ipv6.count { it == ':' } == 7)) {
             return listOf(Endpoint(text, ipv6.lowercase()))

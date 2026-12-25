@@ -48,6 +48,8 @@ internal class DexAuditResult(
     /** String literal to the first place that holds it. */
     val strings: Map<String, String>,
     val findings: List<String>,
+    /** Candidate classes that are class loaders by inheritance. */
+    val classLoaderSubclasses: Set<String>,
 )
 
 /**
@@ -78,6 +80,7 @@ internal object DexAudit {
         }
         return DexAuditResult(
             added.toList(), modified.toList(), (old.keys - new.keys).sorted(), symbols.toList(), strings, findings,
+            CodeRisks.classLoaderSubclasses(new.mapValues { it.value.definition.superclass }),
         )
     }
 

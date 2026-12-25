@@ -20,13 +20,28 @@ internal object CodeRisks {
         "Ljava/nio/channels/ServerSocketChannel;", "Ljava/nio/channels/DatagramChannel;",
     )
 
+    private const val CLASS_LOADER = "Ljava/lang/ClassLoader;"
+
+    private fun loadsClasses(member: String?) = member != null &&
+        (member == "loadClass" || member == "findClass" || member == "findSystemClass" || member.startsWith("define"))
+
+    /** Types among [superclasses] (type to its superclass) that inherit from any class loader. */
+    fun classLoaderSubclasses(superclasses: Map<String, String?>): Set<String> = superclasses.keys.filterTo(HashSet()) {
+        val seen = HashSet<String>()
+        var type = superclasses[it]
+        while (type != null && type != CLASS_LOADER && type !in DYNAMIC_LOADERS && seen.add(type)) {
+            type = superclasses[type]
+        }
+        type == CLASS_LOADER || type in DYNAMIC_LOADERS
+    }
+
     /** Capabilities no Capability Manifest can declare. */
-    fun forbidden(symbol: CodeSymbol): String? {
+    fun forbidden(symbol: CodeSymbol, loaderSubclasses: Set<String>): String? {
         val type = symbol.type
         val member = symbol.member
         return when {
             type in DYNAMIC_LOADERS -> "dynamic code loading"
-            type == "Ljava/lang/ClassLoader;" && (member == "loadClass" || member?.startsWith("define") == true) ->
+            (type == CLASS_LOADER || type in loaderSubclasses) && loadsClasses(member) ->
                 "dynamic code loading"
             type == "Ljava/lang/ProcessBuilder;" -> "process execution"
             type == "Ljava/lang/Runtime;" && member == "exec" -> "process execution"

@@ -80,13 +80,23 @@ class DeveloperSigner(commonName: String = "Fixture Developer") {
 }
 
 /** A class with one `public boolean check()` that runs [instructions]. */
-fun dexClass(descriptor: String, instructions: List<Instruction> = returnBoolean(false)): ClassDef {
-    val method = ImmutableMethod(
+fun dexClass(
+    descriptor: String,
+    instructions: List<Instruction> = returnBoolean(false),
+    superclass: String = "Ljava/lang/Object;",
+    nativeMethod: String? = null,
+): ClassDef {
+    val check = ImmutableMethod(
         descriptor, "check", emptyList(), "Z", AccessFlags.PUBLIC.value, null, null,
         ImmutableMethodImplementation(3, instructions, null, null),
     )
+    val native = nativeMethod?.let {
+        ImmutableMethod(
+            descriptor, it, emptyList(), "V", AccessFlags.PUBLIC.value or AccessFlags.NATIVE.value, null, null, null,
+        )
+    }
     return ImmutableClassDef(
-        descriptor, AccessFlags.PUBLIC.value, "Ljava/lang/Object;", null, null, null, null, listOf(method),
+        descriptor, AccessFlags.PUBLIC.value, superclass, null, null, null, null, listOfNotNull(check, native),
     )
 }
 
