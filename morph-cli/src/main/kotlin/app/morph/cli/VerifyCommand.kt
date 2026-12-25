@@ -100,6 +100,9 @@ internal class VerifyCommand(
         )
         report.auditReport.metadata?.let { meta ->
             appendLine("  Package: ${meta.targetPackage} status=${meta.status} unsigned=${meta.unsignedBundle}")
+            for (line in meta.report?.summaryLines().orEmpty()) {
+                appendLine("  " + line.map { if (it.isISOControl()) '?' else it }.joinToString(""))
+            }
         }
         if (report.errors.isNotEmpty()) {
             appendLine("Errors:")
@@ -137,6 +140,7 @@ internal class VerifyCommand(
                 append(",\"status\":\"${escapeJson(meta.status)}\"")
                 append(",\"targetPackage\":\"${escapeJson(meta.targetPackage)}\"")
                 append(",\"unsigned\":${meta.unsignedBundle}")
+                meta.report?.let { append(",\"report\":${it.toJson()}") }
             }
             append("}")
         }

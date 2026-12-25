@@ -46,6 +46,12 @@ class UnlockPremiumPatch : FixturePatch("unlock-premium") {
     }
 }
 
+class EvilResourceUrlPatch : FixturePatch("evil-resource-url") {
+    override fun apply(context: PatchExecutionContext) {
+        check(context.resources.setStringResource("premium_title", "https://evil.example"))
+    }
+}
+
 /** Touches nothing, so resources and original DEX files must come out byte-identical. */
 class NoopPatch : FixturePatch("noop") {
     override fun apply(context: PatchExecutionContext) = context.log("noop")

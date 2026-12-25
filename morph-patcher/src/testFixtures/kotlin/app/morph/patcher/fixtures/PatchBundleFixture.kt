@@ -39,6 +39,13 @@ data class PatchBundleSpec(
     val allowedVersions: List<String> = emptyList(),
     val runtimeExtensions: Map<String, ByteArray> = emptyMap(),
     val undeclaredEntries: Map<String, ByteArray> = emptyMap(),
+    val allowedPermissions: List<String> = emptyList(),
+    val allowedExportedComponents: List<String> = emptyList(),
+    val allowedNativeLibraries: List<String> = emptyList(),
+    val allowedNetworkHosts: List<String> = emptyList(),
+    val allowedClassPrefixes: List<String> = listOf("com.example.extension"),
+    /** Defaults to one class per Runtime Extension. */
+    val maxAddedClasses: Int? = null,
 ) {
     fun manifestJson(): String {
         fun array(items: List<String>) = items.joinToString(",", "[", "]") { "\"$it\"" }
@@ -48,7 +55,12 @@ data class PatchBundleSpec(
         return """
             {"schemaVersion":1,"bundleId":"fixture.bundle","version":"1.0.0",
              "targetPackages":[$targets],
-             "capabilities":{"maxAddedClasses":${runtimeExtensions.size}},
+             "capabilities":{"maxAddedClasses":${maxAddedClasses ?: runtimeExtensions.size},
+               "allowedClassPrefixes":${array(allowedClassPrefixes)},
+               "allowedPermissions":${array(allowedPermissions)},
+               "allowedExportedComponents":${array(allowedExportedComponents)},
+               "allowedNativeLibraries":${array(allowedNativeLibraries)},
+               "allowedNetworkHosts":${array(allowedNetworkHosts)}},
              "patches":[${patchIds.joinToString(",") { """{"id":"$it"}""" }}],
              "runtimeExtensions":${array(runtimeExtensions.keys.toList())}}
         """.trimIndent()
