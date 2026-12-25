@@ -47,7 +47,7 @@ class DexFingerprintEngineTest {
             ),
         )
 
-        // Method 2: tests backtracking — contains CONST_4 followed by NOP, NOP, CONST_4, CONST_STRING("target"), RETURN
+        // Method 2: tests backtracking, contains CONST_4 followed by NOP, NOP, CONST_4, CONST_STRING("target"), RETURN
         val backtrackMethod = ImmutableMethod(
             "La/c;",
             "y",

@@ -38,7 +38,7 @@ pub struct DexStripStats {
     pub remaining_class_count: u32,
 }
 
-/// Strips matching `class_def_item` entries in-place from a DEX v35–v40 buffer.
+/// Strips matching `class_def_item` entries in-place from a DEX v35 to v40 buffer.
 ///
 /// `class_defs` and the packed `class_data_item` section are both compacted: ART rejects a DEX that
 /// still holds a non-empty `class_data_item` without a declaring class. The header counts,
