@@ -1,0 +1,45 @@
+import org.gradle.api.GradleException
+
+plugins {
+    kotlin("jvm")
+}
+
+kotlin {
+    jvmToolchain(21)
+}
+
+val nativeDir = rootProject.file("morph-native")
+val nativeReleaseLib = nativeDir.resolve("target/release/${System.mapLibraryName("morph_native")}")
+
+val buildNativeCore by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Compile morph-native 64-bit shared library with cargo-auditable metadata and locked dependencies."
+    workingDir = nativeDir
+    inputs.file(nativeDir.resolve("Cargo.toml"))
+    inputs.file(nativeDir.resolve("Cargo.lock"))
+    inputs.file(nativeDir.resolve("build.rs"))
+    inputs.file(nativeDir.resolve("exports.map"))
+    inputs.dir(nativeDir.resolve("src"))
+    outputs.file(nativeReleaseLib)
+
+    doFirst {
+        val osArch = System.getProperty("os.arch").lowercase()
+        if (osArch !in setOf("amd64", "x86_64", "aarch64", "arm64")) {
+            throw GradleException("Morph Native Core requires a 64-bit architecture, got: $osArch")
+        }
+    }
+
+    commandLine("cargo", "auditable", "build", "--release", "--locked")
+}
+
+dependencies {
+    testImplementation(kotlin("test"))
+    testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.11.4")
+}
+
+tasks.named<Test>("test") {
+    dependsOn(buildNativeCore)
+    systemProperty("morph.native.library.path", nativeReleaseLib.absolutePath)
+    systemProperty("morph.workspace.root", rootProject.projectDir.absolutePath)
+}
