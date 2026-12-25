@@ -1,9 +1,11 @@
 use base64ct::{Base64, Encoding};
+use crate::json::escape_json;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use flate2::read::DeflateDecoder;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 
 pub const SIGNATURE_PREFIX: &str = "MorphSig1";
@@ -618,6 +620,14 @@ fn validate_zip_entries(
             }
         }
 
+        // Ukuran di header hanya klaim: buktikan dengan mengembangkan datanya.
+        verify_real_size(
+            &name,
+            compression_method,
+            &data[data_start..data_end],
+            uncomp_u64,
+        )?;
+
         entries.push(name);
         cursor = next_cursor;
     }
@@ -654,6 +664,38 @@ fn validate_zip_entries(
         total_compressed_bytes: total_compressed,
         total_uncompressed_bytes: total_uncompressed,
     })
+}
+
+/// Mengembangkan satu entri paling banyak sampai `declared + 1` byte. JVM/ART
+/// membaca sampai akhir aliran deflate tanpa melihat header, jadi ukuran nyata
+/// harus sama persis dengan yang sudah lolos batas.
+fn verify_real_size(
+    name: &str,
+    compression_method: u16,
+    compressed: &[u8],
+    declared: u64,
+) -> Result<(), BundleGuardError> {
+    let actual = match compression_method {
+        0 => compressed.len() as u64,
+        8 => std::io::copy(
+            &mut DeflateDecoder::new(compressed).take(declared + 1),
+            &mut std::io::sink(),
+        )
+        .map_err(|e| {
+            BundleGuardError::InvalidArchive(format!("corrupt deflate data for '{name}': {e}"))
+        })?,
+        other => {
+            return Err(BundleGuardError::InvalidArchive(format!(
+                "unsupported compression method {other} for entry '{name}'"
+            )))
+        }
+    };
+    if actual != declared {
+        return Err(BundleGuardError::ZipBombDetected(format!(
+            "entry '{name}' real size does not match its declared size {declared}"
+        )));
+    }
+    Ok(())
 }
 
 pub fn verify_patch_bundle_bytes(
@@ -695,21 +737,6 @@ pub fn verify_patch_bundle_file(
 ) -> Result<VerifiedBundleReport, BundleGuardError> {
     let bytes = fs::read(path).map_err(|e| BundleGuardError::IoFailure(e.to_string()))?;
     verify_patch_bundle_bytes(&bytes, trusted_public_keys, allow_unsigned_dev, limits)
-}
-
-fn escape_json(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -803,6 +830,51 @@ mod tests {
         buf.extend_from_slice(&(comment.len() as u16).to_le_bytes());
         buf.extend_from_slice(comment);
         buf
+    }
+
+    fn deflate(data: &[u8]) -> Vec<u8> {
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn rejects_entry_whose_real_inflated_size_differs_from_its_headers() {
+        let payload = deflate(&vec![0u8; 4 * 1024 * 1024]);
+        // Kedua header menyatakan ukuran kecil yang lolos semua batas statis.
+        for declared in [1_000u32, 8 * 1024 * 1024] {
+            let entry = RawZipEntry {
+                compression_method: 8,
+                declared_uncompressed_size: Some(declared),
+                ..RawZipEntry::stored("classes.dex", &payload)
+            };
+            let zip = build_raw_zip(&[entry], b"");
+            let limits = ZipLimits {
+                max_compression_ratio: 100_000,
+                ..ZipLimits::default()
+            };
+            let err = verify_patch_bundle_bytes(&zip, &[], true, &limits)
+                .expect_err("lying size header must be rejected");
+            assert!(matches!(err, BundleGuardError::ZipBombDetected(_)), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_unsupported_compression_methods_and_stored_size_mismatch() {
+        let unsupported = RawZipEntry {
+            compression_method: 12,
+            ..RawZipEntry::stored("a.bin", b"abc")
+        };
+        let stored_lie = RawZipEntry {
+            declared_uncompressed_size: Some(1),
+            ..RawZipEntry::stored("a.bin", b"abc")
+        };
+        for entry in [unsupported, stored_lie] {
+            let zip = build_raw_zip(&[entry], b"");
+            verify_patch_bundle_bytes(&zip, &[], true, &ZipLimits::default())
+                .expect_err("must reject");
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@ compile_error!("Morph Native Core requires a 64-bit target architecture.");
 pub mod bundle_guard;
 pub mod crypto;
 pub mod dex_stripper;
+mod json;
 pub mod repack;
 pub mod vault;
 
