@@ -1,5 +1,6 @@
 package app.morph.patcher.pipeline
 
+import app.morph.patcher.fixtures.Rea
 import app.morph.patcher.fixtures.rewriteApk
 import app.morph.patcher.audit.SecurityAuditReport
 import app.morph.nativecore.NativeCore
@@ -139,21 +140,8 @@ class SplitAlignSignVerifyTest {
         }
     }
 
-    private fun runReaInspectApkSignature(apkPath: Path): String {
-        val reaBin = File("/home/nganu/.local/bin/rea")
-        assertTrue(reaBin.isFile && reaBin.canExecute(), "REA CLI must be installed at ${reaBin.absolutePath}")
-        val pb = ProcessBuilder(
-            reaBin.absolutePath,
-            "inspect-apk-signature",
-            apkPath.toAbsolutePath().toString(),
-            "--json",
-        ).redirectErrorStream(true)
-        val process = pb.start()
-        val output = process.inputStream.readBytes().toString(StandardCharsets.UTF_8)
-        val exitCode = process.waitFor()
-        assertEquals(0, exitCode, "rea inspect-apk-signature failed (exit=$exitCode):\n$output")
-        return output
-    }
+    private fun runReaInspectApkSignature(apkPath: Path): String =
+        Rea.run("inspect-apk-signature", "${apkPath.toAbsolutePath()}")
 
     private fun assertReaSignatureWitness(apkPath: Path, expectedCertSha256: String) {
         val reaJson = runReaInspectApkSignature(apkPath)

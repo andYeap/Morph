@@ -1,5 +1,6 @@
 package app.morph.patcher.apk
 
+import app.morph.patcher.fixtures.Rea
 import app.morph.patcher.keyring.TrustedKeyringStore
 import com.android.apksig.ApkSigner
 import org.bouncycastle.asn1.x500.X500Name
@@ -266,22 +267,11 @@ class TargetApkInspectorTest {
             TargetApkInspector.verifySourceCertificatePin(unsignedReport, listOf(genuineSigner.sha256Hex))
         }
 
-        // 5. Cross-check certificate SHA-256 with independent REA binary witness if installed
-        val reaBin = File("/home/nganu/.local/bin/rea")
-        if (reaBin.isFile && reaBin.canExecute()) {
-            val process = ProcessBuilder(
-                reaBin.absolutePath,
-                "inspect-apk-signature",
-                genuineApk.toAbsolutePath().toString(),
-                "--json",
-            ).redirectErrorStream(true).start()
-            val reaOutput = process.inputStream.readBytes().toString(StandardCharsets.UTF_8)
-            val exitCode = process.waitFor()
-            assertEquals(0, exitCode, "REA inspect-apk-signature failed:\n$reaOutput")
-            assertTrue(
-                reaOutput.lowercase().contains(genuineSigner.sha256Hex),
-                "REA inspect-apk-signature output did not contain expected SHA-256 ${genuineSigner.sha256Hex}:\n$reaOutput"
-            )
-        }
+        // 5. Cross-check certificate SHA-256 with independent REA binary witness
+        val reaOutput = Rea.run("inspect-apk-signature", "${genuineApk.toAbsolutePath()}")
+        assertTrue(
+            reaOutput.lowercase().contains(genuineSigner.sha256Hex),
+            "REA inspect-apk-signature output did not contain expected SHA-256 ${genuineSigner.sha256Hex}:\n$reaOutput"
+        )
     }
 }

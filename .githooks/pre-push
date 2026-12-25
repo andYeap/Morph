@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Aktifkan sekali per clone: git config core.hooksPath .githooks
+# Yang diperiksa adalah working tree saat ini.
+exec "$(git rev-parse --show-toplevel)/scripts/check.sh"

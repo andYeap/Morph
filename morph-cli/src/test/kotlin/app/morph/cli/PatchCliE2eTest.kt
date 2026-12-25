@@ -1,5 +1,6 @@
 package app.morph.cli
 
+import app.morph.patcher.fixtures.Rea
 import app.morph.patcher.fixtures.DeveloperSigner
 import app.morph.patcher.fixtures.EXTENSION_CLASS
 import app.morph.patcher.fixtures.PREMIUM_CLASS
@@ -71,12 +72,6 @@ class PatchCliE2eTest {
     private fun cli(vararg args: String) =
         exec(listOf(File(System.getProperty("morph.cli.installDistDir"), "bin/morph-cli").path) + args)
 
-    private fun rea(vararg args: String): String {
-        val result = exec(listOf("/home/nganu/.local/bin/rea") + args + "--json")
-        assertEquals(0, result.exitCode, "$result")
-        return result.stdout
-    }
-
     @BeforeAll
     fun prepare(@TempDir shared: Path) {
         dir = shared
@@ -120,12 +115,12 @@ class PatchCliE2eTest {
         assertContains(verify.stdout, "\"errors\":[]")
 
         val vaultCert = Regex("\"signerCertificateSha256\":\"([0-9a-f]{64})\"").find(result.stdout)!!.groupValues[1]
-        val signature = rea("inspect-apk-signature", "$output")
+        val signature = Rea.run("inspect-apk-signature", "$output")
         assertContains(signature, "\"sha256_fingerprint\":\"$vaultCert\"", ignoreCase = true)
         assertContains(signature, "\"strongest_scheme\":\"v3\"")
         assertContains(signature, "\"matches_apk\":true")
         assertFalse(signature.contains("\"matches_apk\":false"))
-        val androidPackage = rea("inspect-android-package", "$output")
+        val androidPackage = Rea.run("inspect-android-package", "$output")
         assertContains(androidPackage, TARGET_PACKAGE)
         assertContains(androidPackage, "app.morph.patched")
     }

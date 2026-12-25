@@ -16,3 +16,6 @@ target/
 .DS_Store
 *.swp
 *~
+
+# Worktree agent
+.claude/worktrees/
