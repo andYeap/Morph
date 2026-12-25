@@ -1,10 +1,12 @@
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("Morph Native Core requires a 64-bit target architecture.");
 
+pub mod bundle_guard;
 pub mod crypto;
 pub mod repack;
 pub mod vault;
 
+use bundle_guard::{BundleGuardError, ZipLimits};
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jbyteArray, jstring};
 use jni::JNIEnv;
@@ -296,6 +298,99 @@ pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeVerifyAp
         Ok(report) => new_jstring(&mut env, &repack::format_alignment_report_json(&report)),
         Err(e) => {
             throw_repack_error(&mut env, e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+fn throw_bundle_guard_error(env: &mut JNIEnv<'_>, err: BundleGuardError) {
+    let class = match err {
+        BundleGuardError::IoFailure(_) => "java/io/IOException",
+        _ => "java/lang/SecurityException",
+    };
+    throw_java_exception(env, class, &err.to_string());
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeSignPatchBundle<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+    secret_seed: JByteArray<'local>,
+) -> jstring {
+    let Some(path_str) = read_jstring(&mut env, &path) else {
+        return std::ptr::null_mut();
+    };
+    let Some(seed_bytes) = read_secret_bytes(&mut env, &secret_seed) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(seed_arr): Result<[u8; 32], _> = seed_bytes.as_slice().try_into() else {
+        throw_java_exception(
+            &mut env,
+            "java/lang/IllegalArgumentException",
+            "Ed25519 secret seed must be exactly 32 bytes",
+        );
+        return std::ptr::null_mut();
+    };
+
+    let target = PathBuf::from(path_str);
+    match bundle_guard::sign_patch_bundle_file(&target, &seed_arr) {
+        Ok(digest_hex) => new_jstring(&mut env, &digest_hex),
+        Err(e) => {
+            throw_bundle_guard_error(&mut env, e);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeVerifyPatchBundle<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+    trusted_public_keys_concat: JByteArray<'local>,
+    allow_unsigned_dev: jboolean,
+) -> jstring {
+    let Some(path_str) = read_jstring(&mut env, &path) else {
+        return std::ptr::null_mut();
+    };
+    let raw_keys = match env.convert_byte_array(&trusted_public_keys_concat) {
+        Ok(b) => b,
+        Err(e) => {
+            throw_java_exception(
+                &mut env,
+                "java/lang/IllegalArgumentException",
+                &e.to_string(),
+            );
+            return std::ptr::null_mut();
+        }
+    };
+    if raw_keys.len() % 32 != 0 {
+        throw_java_exception(
+            &mut env,
+            "java/lang/IllegalArgumentException",
+            "Trusted Ed25519 public key buffer must be a multiple of 32 bytes",
+        );
+        return std::ptr::null_mut();
+    }
+
+    let mut trusted_keys = Vec::with_capacity(raw_keys.len() / 32);
+    for chunk in raw_keys.chunks_exact(32) {
+        let mut key = [0u8; 32];
+        key.copy_from_slice(chunk);
+        trusted_keys.push(key);
+    }
+
+    let target = PathBuf::from(path_str);
+    match bundle_guard::verify_patch_bundle_file(
+        &target,
+        &trusted_keys,
+        allow_unsigned_dev != 0,
+        &ZipLimits::default(),
+    ) {
+        Ok(report) => new_jstring(&mut env, &report.to_json()),
+        Err(e) => {
+            throw_bundle_guard_error(&mut env, e);
             std::ptr::null_mut()
         }
     }

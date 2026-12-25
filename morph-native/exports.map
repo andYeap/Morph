@@ -9,6 +9,8 @@
     Java_app_morph_nativecore_NativeCoreBridge_nativeReadVaultFile;
     Java_app_morph_nativecore_NativeCoreBridge_nativeRepackApk;
     Java_app_morph_nativecore_NativeCoreBridge_nativeVerifyApkAlignment;
+    Java_app_morph_nativecore_NativeCoreBridge_nativeSignPatchBundle;
+    Java_app_morph_nativecore_NativeCoreBridge_nativeVerifyPatchBundle;
   local:
     *;
 };

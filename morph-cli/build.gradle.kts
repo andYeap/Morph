@@ -16,6 +16,9 @@ dependencies {
 
     testImplementation(kotlin("test"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
+    testImplementation("org.bouncycastle:bcprov-jdk18on:1.79")
+    testImplementation("org.bouncycastle:bcpkix-jdk18on:1.79")
+    testImplementation("com.android.tools.build:apksig:8.8.0")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.11.4")
 }
 

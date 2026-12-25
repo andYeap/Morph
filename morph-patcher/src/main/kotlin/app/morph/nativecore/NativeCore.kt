@@ -69,6 +69,16 @@ object NativeCoreBridge {
 
     @JvmStatic
     external fun nativeVerifyApkAlignment(apkPath: String): String
+
+    @JvmStatic
+    external fun nativeSignPatchBundle(path: String, secretSeed: ByteArray): String
+
+    @JvmStatic
+    external fun nativeVerifyPatchBundle(
+        path: String,
+        trustedPublicKeysConcat: ByteArray,
+        allowUnsignedDev: Boolean,
+    ): String
 }
 
 object NativeCore {
@@ -169,6 +179,35 @@ object NativeCore {
         ensureLoaded(explicitLibraryPath)
         val json = NativeCoreBridge.nativeVerifyApkAlignment(apkPath.toAbsolutePath().toString())
         return parseAlignmentReport(json)
+    }
+
+    fun signPatchBundle(
+        path: Path,
+        secretSeed: ByteArray,
+        explicitLibraryPath: String? = null,
+    ): String {
+        require(secretSeed.size == 32) { "Ed25519 secret seed must be exactly 32 bytes" }
+        ensureLoaded(explicitLibraryPath)
+        return NativeCoreBridge.nativeSignPatchBundle(path.toAbsolutePath().toString(), secretSeed)
+    }
+
+    fun verifyPatchBundle(
+        path: Path,
+        trustedPublicKeys: List<ByteArray>,
+        allowUnsignedDev: Boolean = false,
+        explicitLibraryPath: String? = null,
+    ): String {
+        ensureLoaded(explicitLibraryPath)
+        val concat = ByteArray(trustedPublicKeys.size * 32)
+        trustedPublicKeys.forEachIndexed { idx, key ->
+            require(key.size == 32) { "Each trusted Ed25519 public key must be 32 bytes" }
+            key.copyInto(concat, destinationOffset = idx * 32)
+        }
+        return NativeCoreBridge.nativeVerifyPatchBundle(
+            path.toAbsolutePath().toString(),
+            concat,
+            allowUnsignedDev,
+        )
     }
 
     private fun parseRepackSummary(json: String): RepackSummary {
