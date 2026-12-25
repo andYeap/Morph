@@ -79,6 +79,12 @@ object NativeCoreBridge {
         trustedPublicKeysConcat: ByteArray,
         allowUnsignedDev: Boolean,
     ): String
+
+    @JvmStatic
+    external fun nativeStripDexClasses(
+        dexBytes: ByteArray,
+        descriptorsNewline: String,
+    ): ByteArray
 }
 
 object NativeCore {
@@ -208,6 +214,23 @@ object NativeCore {
             concat,
             allowUnsignedDev,
         )
+    }
+
+    /**
+     * Strips the given Dalvik class descriptors (e.g. `Lcom/example/Foo;`) in-place from a DEX
+     * v35-v40 buffer, compacts `class_defs`, updates `map_list`, and recomputes SHA-1 and Adler-32.
+     */
+    fun stripDexClasses(
+        dexBytes: ByteArray,
+        classDescriptors: Collection<String>,
+        explicitLibraryPath: String? = null,
+    ): ByteArray {
+        ensureLoaded(explicitLibraryPath)
+        val joined = classDescriptors
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .joinToString("\n")
+        return NativeCoreBridge.nativeStripDexClasses(dexBytes, joined)
     }
 
     private fun parseRepackSummary(json: String): RepackSummary {

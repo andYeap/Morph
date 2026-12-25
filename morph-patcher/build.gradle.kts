@@ -37,6 +37,8 @@ dependencies {
     implementation("org.bouncycastle:bcpkix-jdk18on:1.79")
     implementation("com.android.tools.build:apksig:8.8.0")
     implementation("io.github.reandroid:ARSCLib:1.4.0")
+    implementation("com.android.tools.smali:smali-dexlib2:3.0.9")
+    implementation("org.ow2.asm:asm:9.7.1")
 
     testImplementation(kotlin("test"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
