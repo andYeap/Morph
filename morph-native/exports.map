@@ -1,0 +1,6 @@
+{
+  global:
+    Java_app_morph_*;
+  local:
+    *;
+};
