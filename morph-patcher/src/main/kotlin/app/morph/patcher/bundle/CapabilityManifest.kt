@@ -1,5 +1,7 @@
 package app.morph.patcher.bundle
 
+import app.morph.patcher.PatcherEngine
+
 data class TargetPackageRule(
     val packageName: String,
     val allowedVersions: List<String> = emptyList(),
@@ -28,6 +30,7 @@ data class CapabilityManifest(
     val bundleId: String,
     val bundleName: String,
     val version: String,
+    val minPatcherEngineVersion: String,
     val targetPackages: List<TargetPackageRule>,
     val capabilities: DeclaredCapabilities,
     val patches: List<PatchDescriptor>,
@@ -58,6 +61,11 @@ object CapabilityManifestParser {
         val bundleId = root.requireNonBlankString("bundleId")
         val bundleName = root.optionalString("bundleName") ?: bundleId
         val version = root.requireNonBlankString("version")
+
+        val minEngine = root.requireNonBlankString("minPatcherEngineVersion")
+        require(PatcherEngine.isVersion(minEngine)) {
+            "Invalid minPatcherEngineVersion '$minEngine': expected major.minor.patch"
+        }
 
         val targetPackages = root.optionalArray("targetPackages").map { item ->
             val obj = item as? JsonValue.Obj
@@ -109,6 +117,7 @@ object CapabilityManifestParser {
             bundleId = bundleId,
             bundleName = bundleName,
             version = version,
+            minPatcherEngineVersion = minEngine,
             targetPackages = targetPackages,
             capabilities = capabilities,
             patches = patches,

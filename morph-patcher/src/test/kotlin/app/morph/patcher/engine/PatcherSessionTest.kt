@@ -1,5 +1,6 @@
 package app.morph.patcher.engine
 
+import app.morph.patcher.fixtures.patchClassesDex
 import app.morph.nativecore.NativeCore
 import app.morph.patcher.audit.SecurityAudit
 import app.morph.patcher.apk.SourceCertificatePinMismatchException
@@ -382,13 +383,37 @@ class PatcherSessionTest {
     @Test
     fun `bytecode in the Patch Bundle reaches the Patched APK only as a declared mre`() {
         val dex = extensionDex(constString("https://evil.example"), descriptor = "Lcom/example/extension/Smuggled;")
-        val extras = mapOf("classes.dex" to dex, "payload.dex" to dex, "lib/arm64-v8a/libevil.so" to DUMMY_SO)
-        val result = run(request("bundle-extras", unlock.copy(undeclaredEntries = extras)))
+        val extras = mapOf("payload.dex" to dex, "lib/arm64-v8a/libevil.so" to DUMMY_SO)
+        val smuggled = readDexClasses(dex)
+        val result = run(request("bundle-extras", unlock.copy(undeclaredEntries = extras, extraDexClasses = smuggled)))
         val entries = readZip(result.outputApk)
         assertTrue(readApkClasses(entries).none { it.type == "Lcom/example/extension/Smuggled;" })
         assertFalse("payload.dex" in entries || "lib/arm64-v8a/libevil.so" in entries)
 
-        assertBlocked<SecurityException>(request("bundle-dex-as-mre", unlock.copy(runtimeExtensions = mapOf("classes.dex" to dex))))
+        val asMre = mapOf("classes.dex" to patchClassesDex(unlock.patchClasses.keys, smuggled))
+        val refused = assertBlocked<SecurityException>(request("bundle-dex-as-mre", unlock.copy(runtimeExtensions = asMre)))
+        assertContains(refused.message.orEmpty(), "must be a .mre entry")
+    }
+
+    @Test
+    fun `a bundle that needs a newer Patcher Engine is not run`() {
+        for (version in listOf("0.1.1", "1.0.0", "0.10.0")) {
+            val error = assertBlocked<SecurityException>(
+                request("engine-$version", noop.copy(minPatcherEngineVersion = version)),
+            )
+            assertContains(error.message.orEmpty(), "requires Patcher Engine $version")
+        }
+    }
+
+    @Test
+    fun `the patch class index must name exactly the Patch classes of the bundle`() {
+        val extra = classBytes(NoopPatch::class, UnlockPremiumPatch::class, FixturePatch::class)
+        val partial = noop.copy(
+            patchClasses = extra,
+            undeclaredEntries = mapOf("patches.idx" to "fixture.patches.NoopPatch\n".toByteArray()),
+        )
+        val error = assertBlocked<SecurityException>(request("index-partial", partial))
+        assertContains(error.message.orEmpty(), "patch class index")
     }
 
     @Test

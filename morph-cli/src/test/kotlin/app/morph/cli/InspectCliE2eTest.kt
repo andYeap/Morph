@@ -1,5 +1,6 @@
 package app.morph.cli
 
+import app.morph.patcher.fixtures.patchClassesDex
 import app.morph.patcher.bundle.PatchBundleInspector
 import app.morph.patcher.keyring.TrustedKeyringStore
 import com.android.apksig.ApkSigner
@@ -42,6 +43,7 @@ class InspectCliE2eTest {
           "bundleId": "app.morph.e2e.bundle",
           "bundleName": "Morph E2E Privacy Pack",
           "version": "1.2.0",
+          "minPatcherEngineVersion": "0.1.0",
           "targetPackages": [
             {
               "packageName": "com.example.chat",
@@ -96,6 +98,12 @@ class InspectCliE2eTest {
         return CliOutput(exitCode, stdout, stderr)
     }
 
+    private val payload = mapOf(
+        "com/example/patches/NoTelemetry.class" to byteArrayOf(1),
+        "classes.dex" to patchClassesDex(listOf("com.example.patches.NoTelemetry")),
+        "patches.idx" to "com.example.patches.NoTelemetry\n".toByteArray(),
+    )
+
     private fun writeZip(path: Path, entries: Map<String, ByteArray>, level: Int = Deflater.DEFAULT_COMPRESSION) {
         ZipOutputStream(Files.newOutputStream(path)).use { zos ->
             zos.setLevel(level)
@@ -125,7 +133,7 @@ class InspectCliE2eTest {
         val signedBundle = tempDir.resolve("privacy.mrp")
         writeZip(
             signedBundle,
-            mapOf(
+            payload + mapOf(
                 "manifest.json" to manifestJson.toByteArray(StandardCharsets.UTF_8),
                 "extensions/no-telemetry.mre" to "dex-stub".toByteArray(StandardCharsets.UTF_8),
             ),
@@ -154,7 +162,7 @@ class InspectCliE2eTest {
         val unsignedBundle = tempDir.resolve("unsigned.mrp")
         writeZip(
             unsignedBundle,
-            mapOf(
+            payload + mapOf(
                 "manifest.json" to manifestJson.toByteArray(StandardCharsets.UTF_8),
                 "extensions/no-telemetry.mre" to "dex-stub".toByteArray(StandardCharsets.UTF_8),
             ),
@@ -183,7 +191,7 @@ class InspectCliE2eTest {
         val zipSlipBundle = tempDir.resolve("zipslip.mrp")
         writeZip(
             zipSlipBundle,
-            mapOf(
+            payload + mapOf(
                 "manifest.json" to manifestJson.toByteArray(StandardCharsets.UTF_8),
                 "../escape.dex" to "evil".toByteArray(StandardCharsets.UTF_8),
             ),
@@ -195,7 +203,7 @@ class InspectCliE2eTest {
         val zipBombBundle = tempDir.resolve("zipbomb.mrp")
         writeZip(
             zipBombBundle,
-            mapOf(
+            payload + mapOf(
                 "manifest.json" to manifestJson.toByteArray(StandardCharsets.UTF_8),
                 "bomb.bin" to ByteArray(2 * 1024 * 1024),
             ),

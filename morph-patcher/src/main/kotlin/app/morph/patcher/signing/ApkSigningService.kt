@@ -6,6 +6,7 @@ import app.morph.patcher.audit.SecurityAuditReport
 import app.morph.patcher.audit.jsonString
 import app.morph.patcher.bundle.JsonValue
 import app.morph.patcher.bundle.SimpleJson
+import app.morph.patcher.io.Archives
 import app.morph.patcher.keyring.TrustedKeyringStore
 import app.morph.patcher.keystore.DecryptedKeyMaterial
 import app.morph.patcher.keystore.PublicTestKeyGuard
@@ -20,8 +21,6 @@ import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
-import java.util.zip.CRC32
-import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
@@ -224,46 +223,10 @@ class ApkSigningService {
         val auditBytes = auditMetadata.toJson().toByteArray(StandardCharsets.UTF_8)
         ZipFile(inputApk.toFile()).use { zipIn ->
             ZipOutputStream(BufferedOutputStream(Files.newOutputStream(outputApk))).use { zipOut ->
-                val entries = zipIn.entries()
-                val buf = ByteArray(64 * 1024)
-                while (entries.hasMoreElements()) {
-                    val entry = entries.nextElement()
-                    if (entry.name == SecurityAuditMetadata.EMBEDDED_ENTRY_NAME) {
-                        continue
-                    }
-                    val outEntry = ZipEntry(entry.name)
-                    outEntry.time = entry.time
-                    if (entry.method == ZipEntry.STORED) {
-                        outEntry.method = ZipEntry.STORED
-                        outEntry.size = entry.size
-                        outEntry.compressedSize = entry.compressedSize
-                        outEntry.crc = entry.crc
-                    } else {
-                        outEntry.method = ZipEntry.DEFLATED
-                    }
-                    zipOut.putNextEntry(outEntry)
-                    if (!entry.isDirectory) {
-                        zipIn.getInputStream(entry).use { input ->
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n <= 0) break
-                                zipOut.write(buf, 0, n)
-                            }
-                        }
-                    }
-                    zipOut.closeEntry()
+                for (entry in zipIn.entries()) {
+                    if (entry.name != SecurityAuditMetadata.EMBEDDED_ENTRY_NAME) Archives.copyEntry(zipIn, entry, zipOut)
                 }
-
-                val auditEntry = ZipEntry(SecurityAuditMetadata.EMBEDDED_ENTRY_NAME).apply {
-                    method = ZipEntry.STORED
-                    size = auditBytes.size.toLong()
-                    compressedSize = auditBytes.size.toLong()
-                    crc = CRC32().apply { update(auditBytes) }.value
-                    time = 0L
-                }
-                zipOut.putNextEntry(auditEntry)
-                zipOut.write(auditBytes)
-                zipOut.closeEntry()
+                Archives.writeStoredEntry(zipOut, SecurityAuditMetadata.EMBEDDED_ENTRY_NAME, auditBytes)
             }
         }
     }

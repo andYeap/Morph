@@ -4,6 +4,7 @@ import app.morph.patcher.bundle.DeclaredCapabilities
 import app.morph.patcher.engine.PatchedApkCandidate
 import app.morph.patcher.engine.SecurityAuditGate
 import app.morph.patcher.engine.SecurityAuditVerdict
+import app.morph.patcher.io.Archives
 import app.morph.patcher.signing.SecurityAuditMetadata
 import java.io.ByteArrayInputStream
 import java.security.MessageDigest
@@ -18,8 +19,7 @@ class SecurityAudit : SecurityAuditGate {
     private companion object {
         const val MANIFEST = "AndroidManifest.xml"
         const val RESOURCES = "resources.arsc"
-        const val MAX_PARSED_ENTRY_BYTES = 512 * 1024 * 1024
-        val DEX_ENTRY = Regex("""^classes\d*\.dex$""")
+        const val MAX_PARSED_ENTRY_BYTES = 512L * 1024 * 1024
 
         /** Libraries every Android device provides to an app; anything else must ship inside the APK. */
         val SYSTEM_LIBRARIES = setOf(
@@ -87,7 +87,7 @@ class SecurityAudit : SecurityAuditGate {
                 }
 
                 fun dexEntries(zip: ZipFile, entries: Map<String, ZipEntry>) =
-                    entries.filterKeys(DEX_ENTRY::matches).mapValues { read(zip, it.value) }
+                    entries.filterKeys(Archives.DEX_ENTRY::matches).mapValues { read(zip, it.value) }
                 val dex = DexAudit.compare(dexEntries(target, before), dexEntries(patched, after))
                 findings += problems
                 findings += dex.findings
@@ -120,9 +120,7 @@ class SecurityAudit : SecurityAuditGate {
     }
 
     private fun read(zip: ZipFile, entry: ZipEntry): ByteArray {
-        val bytes = zip.getInputStream(entry).use { it.readNBytes(MAX_PARSED_ENTRY_BYTES + 1) }
-        require(bytes.size <= MAX_PARSED_ENTRY_BYTES) { "APK entry '${entry.name}' is too large to audit" }
-        return bytes
+        return Archives.readEntry(zip, entry, MAX_PARSED_ENTRY_BYTES)
     }
 
     private fun sha256(zip: ZipFile, entry: ZipEntry): String {
@@ -147,7 +145,7 @@ class SecurityAudit : SecurityAuditGate {
         findings: MutableSet<String>,
     ) {
         for (name in before.keys + after.keys) {
-            if (name == MANIFEST || name == RESOURCES || name.endsWith(".so") || DEX_ENTRY.matches(name)) continue
+            if (name == MANIFEST || name == RESOURCES || name.endsWith(".so") || Archives.DEX_ENTRY.matches(name)) continue
             val old = before[name]
             val new = after[name]
             when {
@@ -227,10 +225,10 @@ class SecurityAudit : SecurityAuditGate {
         for (removed in dex.removedClasses) findings += "DEX: class ${className(removed)} was removed"
 
         // No Capability Manifest field lets a Runtime Extension stand in for a class of the Target APK.
-        val targetClasses = before.filterKeys(DEX_ENTRY::matches).values
+        val targetClasses = before.filterKeys(Archives.DEX_ENTRY::matches).values
             .flatMap { dexTypes(read(target, it)) }.toSet()
         for (extension in candidate.runtimeExtensions) {
-            if (!extension.entryName.endsWith(".mre")) {
+            if (!extension.entryName.endsWith(Archives.RUNTIME_EXTENSION_SUFFIX)) {
                 findings += "Runtime Extension '${extension.entryName}' is not a .mre entry"
             }
             for (type in dexTypes(extension.dexBytes).filter { it in targetClasses }) {
