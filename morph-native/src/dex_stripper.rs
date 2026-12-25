@@ -1,11 +1,15 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::ops::Range;
 
 const DEX_HEADER_SIZE: usize = 0x70;
 const DEX_ENDIAN_CONSTANT: u32 = 0x1234_5678;
 const CLASS_DEF_ITEM_SIZE: usize = 32;
+/// Offset of `class_data_off` inside a `class_def_item`.
+const CLASS_DATA_OFF_FIELD: usize = 24;
 const MAP_ITEM_SIZE: usize = 12;
 const TYPE_CLASS_DEF_ITEM: u16 = 0x0006;
+const TYPE_CLASS_DATA_ITEM: u16 = 0x2000;
 const TYPE_HIDDENAPI_CLASS_DATA_ITEM: u16 = 0xF000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,9 +38,12 @@ pub struct DexStripStats {
     pub remaining_class_count: u32,
 }
 
-/// Strips matching `class_def_item` entries in-place from a DEX v35–v40 buffer,
-/// compacts the `class_defs` array, updates `class_defs_size` (and `class_defs_off` when empty),
-/// updates `map_list` (`TYPE_CLASS_DEF_ITEM`), and recomputes the SHA-1 signature and Adler-32 checksum.
+/// Strips matching `class_def_item` entries in-place from a DEX v35–v40 buffer.
+///
+/// `class_defs` and the packed `class_data_item` section are both compacted: ART rejects a DEX that
+/// still holds a non-empty `class_data_item` without a declaring class. The header counts,
+/// `map_list`, SHA-1 signature, and Adler-32 checksum are updated to match. Every other section
+/// keeps its offset, and an error leaves the buffer untouched.
 pub fn strip_dex_classes_in_place(
     dex: &mut [u8],
     descriptors_to_strip: &HashSet<&[u8]>,
@@ -122,40 +129,49 @@ pub fn strip_dex_classes_in_place(
         keep_flags.push(!descriptors_to_strip.contains(descriptor));
     }
 
-    // Validate map_list before the first write so a rejected DEX is left untouched.
-    let map_entry = if keep_flags.contains(&false) {
-        Some(locate_class_def_map_entry(dex, map_off)?)
-    } else {
-        None
-    };
-
-    // Second pass: compact kept class_def_items in-place.
-    let mut kept_count: usize = 0;
-    for (i, &keep) in keep_flags.iter().enumerate() {
-        if keep {
-            if kept_count != i {
-                let src_start = class_defs_off + i * CLASS_DEF_ITEM_SIZE;
-                let dst_start = class_defs_off + kept_count * CLASS_DEF_ITEM_SIZE;
-                dex.copy_within(src_start..src_start + CLASS_DEF_ITEM_SIZE, dst_start);
-            }
-            kept_count += 1;
-        }
-    }
-
+    let kept_count = keep_flags.iter().filter(|&&keep| keep).count();
     let stripped_count = class_defs_size - kept_count;
     if stripped_count > 0 {
-        let zero_start = class_defs_off + kept_count * CLASS_DEF_ITEM_SIZE;
-        let zero_end = class_defs_off + class_defs_size * CLASS_DEF_ITEM_SIZE;
-        dex[zero_start..zero_end].fill(0);
+        // Everything that can fail happens before the first write.
+        let mut map = read_map_list(dex, map_off)?;
+        let map_size = map.len();
+        let class_data = plan_class_data(dex, &map, class_defs_off, &keep_flags)?;
+
+        let relocated = compact_class_data(dex, &class_data);
+        let mut next = 0;
+        for (i, &keep) in keep_flags.iter().enumerate() {
+            if !keep {
+                continue;
+            }
+            let src = class_defs_off + i * CLASS_DEF_ITEM_SIZE;
+            let dst = class_defs_off + next * CLASS_DEF_ITEM_SIZE;
+            dex.copy_within(src..src + CLASS_DEF_ITEM_SIZE, dst);
+            let data_off = read_u32_le(dex, dst + CLASS_DATA_OFF_FIELD)?;
+            if let Some(&new_off) = relocated.get(&data_off) {
+                write_u32_le(dex, dst + CLASS_DATA_OFF_FIELD, new_off);
+            }
+            next += 1;
+        }
+        // ART requires zero padding between sections.
+        dex[class_defs_off + kept_count * CLASS_DEF_ITEM_SIZE
+            ..class_defs_off + class_defs_size * CLASS_DEF_ITEM_SIZE]
+            .fill(0);
 
         write_u32_le(dex, 96, kept_count as u32);
         if kept_count == 0 {
             write_u32_le(dex, 100, 0);
         }
 
-        if let Some(entry) = map_entry {
-            update_map_list_class_defs(dex, &entry, kept_count as u32);
+        for item in &mut map {
+            match item.kind {
+                TYPE_CLASS_DEF_ITEM => item.size = kept_count as u32,
+                TYPE_CLASS_DATA_ITEM => item.size = class_data.kept.len() as u32,
+                _ => {}
+            }
         }
+        // An empty section must not be listed at all.
+        map.retain(|item| item.size > 0);
+        write_map_list(dex, map_off, map_size, &map);
     }
 
     recompute_sha1_and_adler32(dex);
@@ -213,32 +229,8 @@ fn check_table_bounds(
 }
 
 fn read_dex_string(dex: &[u8], offset: usize) -> Result<&[u8], DexStripError> {
-    if offset >= dex.len() {
-        return Err(DexStripError::OutOfBounds(format!(
-            "string_data_off 0x{offset:x} out of bounds"
-        )));
-    }
-    // Skip ULEB128 utf16_size (up to 5 bytes).
     let mut pos = offset;
-    let mut uleb_bytes = 0;
-    loop {
-        if pos >= dex.len() {
-            return Err(DexStripError::OutOfBounds(
-                "truncated ULEB128 in string_data_item".to_string(),
-            ));
-        }
-        let b = dex[pos];
-        pos += 1;
-        uleb_bytes += 1;
-        if (b & 0x80) == 0 {
-            break;
-        }
-        if uleb_bytes >= 5 {
-            return Err(DexStripError::InvalidFormat(
-                "malformed ULEB128 (>5 bytes) in string_data_item".to_string(),
-            ));
-        }
-    }
+    read_uleb128(dex, &mut pos)?; // utf16_size
 
     let str_start = pos;
     while pos < dex.len() && dex[pos] != 0 {
@@ -254,17 +246,13 @@ fn read_dex_string(dex: &[u8], offset: usize) -> Result<&[u8], DexStripError> {
     Ok(&dex[str_start..pos])
 }
 
-struct ClassDefMapEntry {
-    map_off: usize,
-    map_size: usize,
-    item_off: usize,
-    items_end: usize,
+struct MapItem {
+    kind: u16,
+    size: u32,
+    offset: u32,
 }
 
-fn locate_class_def_map_entry(
-    dex: &[u8],
-    map_off: usize,
-) -> Result<ClassDefMapEntry, DexStripError> {
+fn read_map_list(dex: &[u8], map_off: usize) -> Result<Vec<MapItem>, DexStripError> {
     if map_off < DEX_HEADER_SIZE {
         return Err(DexStripError::OutOfBounds(format!(
             "map_off 0x{map_off:x} overlaps DEX header"
@@ -273,44 +261,144 @@ fn locate_class_def_map_entry(
     let map_size = read_u32_le(dex, map_off)? as usize;
     check_table_bounds(dex.len(), map_off + 4, map_size, MAP_ITEM_SIZE, "map_list")?;
 
-    let mut class_def_item_off = None;
+    let mut items = Vec::with_capacity(map_size);
     for i in 0..map_size {
         let item_off = map_off + 4 + i * MAP_ITEM_SIZE;
-        match read_u16_le(dex, item_off)? {
-            TYPE_CLASS_DEF_ITEM => class_def_item_off = Some(item_off),
-            // hiddenapi_class_data_item is indexed by class_def position, so compaction
-            // would silently attach the flags to the wrong classes.
-            TYPE_HIDDENAPI_CLASS_DATA_ITEM => {
-                return Err(DexStripError::InvalidFormat(
-                    "hiddenapi_class_data_item is not supported".to_string(),
-                ))
-            }
-            _ => {}
+        items.push(MapItem {
+            kind: read_u16_le(dex, item_off)?,
+            size: read_u32_le(dex, item_off + 4)?,
+            offset: read_u32_le(dex, item_off + 8)?,
+        });
+    }
+    // hiddenapi_class_data_item is indexed by class_def position, so compaction would silently
+    // attach the flags to the wrong classes.
+    if items
+        .iter()
+        .any(|item| item.kind == TYPE_HIDDENAPI_CLASS_DATA_ITEM)
+    {
+        return Err(DexStripError::InvalidFormat(
+            "hiddenapi_class_data_item is not supported".to_string(),
+        ));
+    }
+    if !items.iter().any(|item| item.kind == TYPE_CLASS_DEF_ITEM) {
+        return Err(DexStripError::InvalidFormat(
+            "map_list has no class_def_item section".to_string(),
+        ));
+    }
+    Ok(items)
+}
+
+fn write_map_list(dex: &mut [u8], map_off: usize, original_size: usize, items: &[MapItem]) {
+    let items_off = map_off + 4;
+    dex[items_off..items_off + original_size * MAP_ITEM_SIZE].fill(0);
+    write_u32_le(dex, map_off, items.len() as u32);
+    for (i, item) in items.iter().enumerate() {
+        let item_off = items_off + i * MAP_ITEM_SIZE;
+        dex[item_off..item_off + 2].copy_from_slice(&item.kind.to_le_bytes());
+        write_u32_le(dex, item_off + 4, item.size);
+        write_u32_le(dex, item_off + 8, item.offset);
+    }
+}
+
+/// Byte ranges of the `class_data_item`s that survive, in file order.
+struct ClassDataPlan {
+    section: Range<usize>,
+    kept: Vec<Range<usize>>,
+}
+
+fn plan_class_data(
+    dex: &[u8],
+    map: &[MapItem],
+    class_defs_off: usize,
+    keep_flags: &[bool],
+) -> Result<ClassDataPlan, DexStripError> {
+    let mut kept_offsets = HashSet::new();
+    let mut stripped_offsets = HashSet::new();
+    for (i, &keep) in keep_flags.iter().enumerate() {
+        let field = class_defs_off + i * CLASS_DEF_ITEM_SIZE + CLASS_DATA_OFF_FIELD;
+        let data_off = read_u32_le(dex, field)? as usize;
+        if data_off == 0 {
+            continue;
+        }
+        if keep {
+            kept_offsets.insert(data_off);
+        } else {
+            stripped_offsets.insert(data_off);
         }
     }
 
-    Ok(ClassDefMapEntry {
-        map_off,
-        map_size,
-        item_off: class_def_item_off.ok_or_else(|| {
-            DexStripError::InvalidFormat("map_list has no class_def_item section".to_string())
-        })?,
-        items_end: map_off + 4 + map_size * MAP_ITEM_SIZE,
+    let (count, start) = map
+        .iter()
+        .find(|item| item.kind == TYPE_CLASS_DATA_ITEM)
+        .map_or((0, 0), |item| (item.size, item.offset as usize));
+    let mut kept = Vec::new();
+    let mut found = HashSet::new();
+    let mut offset = start;
+    for _ in 0..count {
+        let end = class_data_item_end(dex, offset)?;
+        found.insert(offset);
+        if kept_offsets.contains(&offset) || !stripped_offsets.contains(&offset) {
+            kept.push(offset..end);
+        }
+        offset = end;
+    }
+    if let Some(missing) = kept_offsets
+        .union(&stripped_offsets)
+        .find(|off| !found.contains(off))
+    {
+        return Err(DexStripError::InvalidFormat(format!(
+            "class_data_off 0x{missing:x} is not an item of the class_data_item section"
+        )));
+    }
+    Ok(ClassDataPlan {
+        section: start..offset,
+        kept,
     })
 }
 
-fn update_map_list_class_defs(dex: &mut [u8], entry: &ClassDefMapEntry, new_size: u32) {
-    if new_size > 0 {
-        write_u32_le(dex, entry.item_off + 4, new_size);
-        return;
+/// Packs the surviving items and returns the old to new offset of each one.
+fn compact_class_data(dex: &mut [u8], plan: &ClassDataPlan) -> HashMap<u32, u32> {
+    let mut relocated = HashMap::with_capacity(plan.kept.len());
+    let mut cursor = plan.section.start;
+    for item in &plan.kept {
+        dex.copy_within(item.clone(), cursor);
+        relocated.insert(item.start as u32, cursor as u32);
+        cursor += item.len();
     }
-    // An empty section must not be listed at all.
-    dex.copy_within(
-        entry.item_off + MAP_ITEM_SIZE..entry.items_end,
-        entry.item_off,
-    );
-    dex[entry.items_end - MAP_ITEM_SIZE..entry.items_end].fill(0);
-    write_u32_le(dex, entry.map_off, (entry.map_size - 1) as u32);
+    dex[cursor..plan.section.end].fill(0);
+    relocated
+}
+
+fn class_data_item_end(dex: &[u8], offset: usize) -> Result<usize, DexStripError> {
+    let mut pos = offset;
+    let mut counts = [0u64; 4];
+    for count in &mut counts {
+        *count = u64::from(read_uleb128(dex, &mut pos)?);
+    }
+    let [static_fields, instance_fields, direct_methods, virtual_methods] = counts;
+    // encoded_field holds two ULEB128 values, encoded_method three.
+    let values = (static_fields + instance_fields) * 2 + (direct_methods + virtual_methods) * 3;
+    for _ in 0..values {
+        read_uleb128(dex, &mut pos)?;
+    }
+    Ok(pos)
+}
+
+fn read_uleb128(dex: &[u8], pos: &mut usize) -> Result<u32, DexStripError> {
+    let mut value = 0u32;
+    for shift in (0..35).step_by(7) {
+        let byte = *dex.get(*pos).ok_or_else(|| {
+            DexStripError::OutOfBounds(format!("truncated ULEB128 at 0x{:x}", *pos))
+        })?;
+        *pos += 1;
+        value |= u32::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(value);
+        }
+    }
+    Err(DexStripError::InvalidFormat(
+        "malformed ULEB128 (>5 bytes)".to_string(),
+    ))
 }
 
 fn read_u16_le(buf: &[u8], offset: usize) -> Result<u16, DexStripError> {

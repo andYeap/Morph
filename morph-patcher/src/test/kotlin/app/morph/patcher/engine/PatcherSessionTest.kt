@@ -1,5 +1,6 @@
 package app.morph.patcher.engine
 
+import app.morph.nativecore.NativeCore
 import app.morph.patcher.apk.SourceCertificatePinMismatchException
 import app.morph.patcher.fixtures.DeveloperSigner
 import app.morph.patcher.fixtures.EXTENSION_CLASS
@@ -13,6 +14,7 @@ import app.morph.patcher.fixtures.checkLiteral
 import app.morph.patcher.fixtures.classBytes
 import app.morph.patcher.fixtures.dexClass
 import app.morph.patcher.fixtures.readApkClasses
+import app.morph.patcher.fixtures.readDexClasses
 import app.morph.patcher.fixtures.readZip
 import app.morph.patcher.fixtures.returnBoolean
 import app.morph.patcher.fixtures.writeDex
@@ -38,6 +40,8 @@ import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.io.TempDir
 import java.io.ByteArrayInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.assertContains
@@ -176,6 +180,41 @@ class PatcherSessionTest {
         val classes = readApkClasses(result.dexEntries)
         assertEquals(setOf(MAIN_CLASS, SECOND_DEX_CLASS), classes.map { it.type }.toSet())
         assertEquals(1, checkLiteral(classes.single { it.type == MAIN_CLASS }))
+    }
+
+    /**
+     * ART rejects a DEX whose non-empty class_data_item has no class_def ("Could not find declaring
+     * class for non-empty class data item"), although dexlib2 reads such a file without complaint.
+     */
+    @Test
+    fun `stripping leaves no orphaned class_data_item behind`() {
+        val types = listOf("La/A;", "La/B;", "La/C;", "La/D;")
+        val dex = writeDex(*types.map { dexClass(it) }.toTypedArray())
+        for (stripped in listOf(listOf("La/A;"), listOf("La/B;", "La/C;"), listOf("La/D;"), types)) {
+            val result = NativeCore.stripDexClasses(dex, stripped)
+            val kept = types - stripped.toSet()
+            assertEquals(kept, readDexClasses(result).map { it.type })
+            readDexClasses(result).forEach { assertEquals(0, checkLiteral(it)) }
+
+            val buffer = ByteBuffer.wrap(result).order(ByteOrder.LITTLE_ENDIAN)
+            val mapOff = buffer.getInt(52)
+            val map = (0 until buffer.getInt(mapOff)).associate {
+                val item = mapOff + 4 + it * 12
+                buffer.getShort(item).toInt() to (buffer.getInt(item + 4) to buffer.getInt(item + 8))
+            }
+            val classDefsOff = buffer.getInt(100)
+            val referenced = kept.indices.map { buffer.getInt(classDefsOff + it * 32 + 24) }
+            assertEquals(kept.size, map[0x2000]?.first ?: 0, "class_data_item count in map_list")
+            // Items must stay packed from the section start: one virtual method, one-byte ULEBs
+            // for the counts, method index, and access flags, then the code offset.
+            var offset = map[0x2000]?.second ?: 0
+            for (expected in referenced) {
+                assertEquals(expected, offset)
+                assertEquals(listOf<Byte>(0, 0, 0, 1), List(4) { result[offset + it] })
+                offset += 6
+                while (result[offset++] < 0) Unit
+            }
+        }
     }
 
     @Test
