@@ -23,3 +23,11 @@ Seluruh layar, komponen, dan state UI WAJIB mengikuti gaya visual serta token di
 ### UI design workflow
 
 Sebelum menulis kode UI Compose Multiplatform pada Fase 3, kunci arah desain lebih dulu memakai skill `design-brief` (`DESIGN.md`) dan bangun mockup interaktif memakai `figcraft-mockup` (mode *live*).
+
+### Verifikasi
+
+- `scripts/check.sh` menjalankan seluruh verifikasi (aturan teks, Cargo, Gradle). Hook `pre-push`: `git config core.hooksPath .githooks`.
+- Build offline. `Cargo.lock` dan `gradle/verification-metadata.xml` terkunci: entri baru hanya untuk dependency baru.
+- Tes saksi butuh `rea` (`MORPH_REA_BIN` atau `PATH`), serta `clang` dan `ld.lld`.
+- `gh` butuh akses jaringan, jadi jalankan di luar sandbox.
+- Aturan review: `CODING_STANDARDS.md`.
