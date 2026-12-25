@@ -9,6 +9,9 @@ import app.morph.patcher.fixtures.TargetApkSpec
 import app.morph.patcher.fixtures.checkLiteral
 import app.morph.patcher.fixtures.classBytes
 import app.morph.patcher.fixtures.dexClass
+import app.morph.patcher.fixtures.newInstanceOf
+import app.morph.patcher.fixtures.extensionDex
+import app.morph.patcher.fixtures.constString
 import app.morph.patcher.fixtures.readApkClasses
 import app.morph.patcher.fixtures.readZip
 import app.morph.patcher.fixtures.writeDex
@@ -102,18 +105,19 @@ class PatchCliE2eTest {
         assertContains(result.stdout, "\"unsigned\":false")
         assertContains(result.stdout, "\"appliedPatches\":[\"unlock-premium\"]")
         assertContains(result.stdout, "\"soAlignedCount\":1")
-        assertContains(result.stderr, "NOT_AUDITED")
+        assertContains(result.stdout, "\"auditStatus\":\"PASSED\"")
+        assertContains(result.stdout, "\"addedClasses\":[\"com.example.extension.Helper\"]")
 
         val classes = readApkClasses(readZip(output))
         assertEquals(1, checkLiteral(classes.single { it.type == PREMIUM_CLASS }))
         assertEquals(1, classes.count { it.type == EXTENSION_CLASS })
 
-        // Signature and alignment hold; only the missing Security Audit keeps `verify` from passing.
         val verify = cli("verify", "$output", "--json")
-        assertEquals(1, verify.exitCode)
+        assertEquals(0, verify.exitCode, "$verify")
         assertContains(verify.stdout, "\"v2Verified\":true,\"v3Verified\":true")
         assertContains(verify.stdout, "\"aligned\":true")
-        assertContains(verify.stdout, "\"errors\":[\"Security Audit status is 'NOT_AUDITED', expected 'PASSED'\"]")
+        assertContains(verify.stdout, "\"status\":\"PASSED\"")
+        assertContains(verify.stdout, "\"errors\":[]")
 
         val vaultCert = Regex("\"signerCertificateSha256\":\"([0-9a-f]{64})\"").find(result.stdout)!!.groupValues[1]
         val signature = rea("inspect-apk-signature", "$output")
@@ -168,6 +172,22 @@ class PatchCliE2eTest {
             assertContains(result.stderr, "Security Error")
         }
         assertFalse(File(MARKER).exists())
+    }
+
+    @Test
+    fun `Runtime Extensions beyond the Capability Manifest are refused by the Security Audit`() {
+        val cases = mapOf(
+            "dexclassloader" to (newInstanceOf("Ldalvik/system/DexClassLoader;") to "dalvik.system.DexClassLoader"),
+            "evil-url" to (constString("https://evil.example") to "https://evil.example"),
+        )
+        for ((name, case) in cases) {
+            val (instruction, reason) = case
+            val evil = spec.copy(runtimeExtensions = mapOf("extensions/$name.mre" to extensionDex(instruction)))
+            val output = dir.resolve("$name.apk")
+            val result = cli("patch", "$targetApk", "--bundle", bundle(name, evil), "--output", "$output")
+            assertRejected(output, result, reason)
+            assertContains(result.stderr, "Security Audit rejected")
+        }
     }
 
     @Test

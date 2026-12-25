@@ -1,6 +1,7 @@
 package app.morph.patcher.engine
 
 import app.morph.nativecore.NativeCore
+import app.morph.patcher.audit.SecurityAudit
 import app.morph.patcher.apk.SourceCertificatePinMismatchException
 import app.morph.patcher.fixtures.DeveloperSigner
 import app.morph.patcher.fixtures.EXTENSION_CLASS
@@ -34,6 +35,17 @@ import fixture.patches.FixturePatch
 import fixture.patches.NoopPatch
 import fixture.patches.SocketPatch
 import fixture.patches.UnlockPremiumPatch
+import app.morph.patcher.fixtures.addComponent
+import app.morph.patcher.fixtures.addPermission
+import app.morph.patcher.fixtures.buildSharedObject
+import app.morph.patcher.fixtures.constString
+import app.morph.patcher.fixtures.editManifest
+import app.morph.patcher.fixtures.extensionDex
+import app.morph.patcher.fixtures.newInstanceOf
+import app.morph.patcher.fixtures.rewriteApk
+import app.morph.patcher.fixtures.DUMMY_SO
+import fixture.patches.EvilResourceUrlPatch
+import java.nio.file.StandardCopyOption
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
@@ -99,13 +111,13 @@ class PatcherSessionTest {
         explicitPins = pins,
     )
 
-    private fun run(request: PatchSessionRequest, gate: SecurityAuditGate = UnauditedGate) =
+    private fun run(request: PatchSessionRequest, gate: SecurityAuditGate = SecurityAudit()) =
         PatcherSession(gate).execute(request)
 
     /** Asserts the failure and that no Patched APK or temporary leftover reached the output directory. */
     private inline fun <reified T : Throwable> assertBlocked(
         request: PatchSessionRequest,
-        gate: SecurityAuditGate = UnauditedGate,
+        gate: SecurityAuditGate = SecurityAudit(),
     ): T {
         val error = assertThrows<T> { run(request, gate) }
         val outputDir = request.outputApkPath.parent
@@ -309,6 +321,74 @@ class PatcherSessionTest {
         assertTrue(verified.valid, "${verified.errors}")
         assertEquals(true, verified.auditReport.metadata?.unsignedBundle)
         assertEquals(TARGET_PACKAGE, verified.auditReport.metadata?.targetPackage)
+    }
+
+    @Test
+    fun `the Security Audit approves the fixture Patch and records what changed`() {
+        val spec = unlock.copy(runtimeExtensions = mapOf("extensions/helper.mre" to extensionDex))
+        val report = dir.resolve("approved-audit.json")
+        val result = run(request("approved", spec).copy(auditSidecarOutput = report))
+        assertEquals("PASSED", result.auditStatus)
+        val verified = PatchedApkVerifier().verify(result.outputApk)
+        assertTrue(verified.valid, "${verified.errors}")
+        val audit = verified.auditReport.metadata?.report
+        assertEquals(listOf("com.example.extension.Helper"), audit?.addedClasses)
+        assertEquals(listOf("a.b"), audit?.modifiedClasses)
+        assertEquals(audit, PatchedApkVerifier().verify(result.outputApk, report).auditReport.metadata?.report)
+    }
+
+    @Test
+    fun `dangerous Runtime Extensions and resource strings never reach signing`() {
+        val cases = mapOf(
+            "loader" to extensionDex(newInstanceOf("Ldalvik/system/DexClassLoader;")),
+            "url" to extensionDex(constString("https://evil.example")),
+            "replace" to writeDex(dexClass(MAIN_CLASS, returnBoolean(true))),
+        )
+        for ((name, dex) in cases) {
+            val spec = unlock.copy(runtimeExtensions = mapOf("extensions/$name.mre" to dex))
+            assertBlocked<SecurityAuditRejectedException>(request("mre-$name", spec))
+        }
+        val resource = unlock.copy(
+            patchClasses = classBytes(EvilResourceUrlPatch::class, FixturePatch::class),
+            patchIds = listOf("evil-resource-url"),
+        )
+        val error = assertBlocked<SecurityAuditRejectedException>(request("resource-url", resource))
+        assertContains(error.message.orEmpty(), "https://evil.example")
+    }
+
+    /** Smuggles what no Patch API can produce into the assembled candidate, then runs the real audit. */
+    @Test
+    fun `permissions, receivers, and native libraries smuggled into the candidate never reach signing`() {
+        val library = Files.readAllBytes(buildSharedObject(dir.resolve("so"), "evil", constructor = true))
+        val cases = mapOf<String, (PatchedApkCandidate) -> Map<String, ByteArray>>(
+            "android.permission.READ_SMS" to { c ->
+                mapOf("AndroidManifest.xml" to editManifest(c.candidateApk) { it.addPermission("android.permission.READ_SMS") })
+            },
+            "receiver com.example.Spy" to { c ->
+                mapOf("AndroidManifest.xml" to editManifest(c.candidateApk) { it.addComponent("receiver", "com.example.Spy", true) })
+            },
+            ".init_array" to { _ -> mapOf("lib/arm64-v8a/libevil.so" to library) },
+        )
+        for ((finding, smuggle) in cases) {
+            val error = assertBlocked<SecurityAuditRejectedException>(request("smuggle-${finding.length}", unlock)) { candidate ->
+                val changed = rewriteApk(candidate.candidateApk, candidate.candidateApk.resolveSibling("x.apk"), smuggle(candidate))
+                Files.move(changed, candidate.candidateApk, StandardCopyOption.REPLACE_EXISTING)
+                SecurityAudit().audit(candidate)
+            }
+            assertContains(error.message.orEmpty(), finding)
+        }
+    }
+
+    @Test
+    fun `bytecode in the Patch Bundle reaches the Patched APK only as a declared mre`() {
+        val dex = extensionDex(constString("https://evil.example"), descriptor = "Lcom/example/extension/Smuggled;")
+        val extras = mapOf("classes.dex" to dex, "payload.dex" to dex, "lib/arm64-v8a/libevil.so" to DUMMY_SO)
+        val result = run(request("bundle-extras", unlock.copy(undeclaredEntries = extras)))
+        val entries = readZip(result.outputApk)
+        assertTrue(readApkClasses(entries).none { it.type == "Lcom/example/extension/Smuggled;" })
+        assertFalse("payload.dex" in entries || "lib/arm64-v8a/libevil.so" in entries)
+
+        assertBlocked<SecurityException>(request("bundle-dex-as-mre", unlock.copy(runtimeExtensions = mapOf("classes.dex" to dex))))
     }
 
     @Test

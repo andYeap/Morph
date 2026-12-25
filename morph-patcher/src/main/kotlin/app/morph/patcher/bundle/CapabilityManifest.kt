@@ -12,6 +12,8 @@ data class DeclaredCapabilities(
     val allowedNativeLibraries: List<String> = emptyList(),
     val allowedNetworkHosts: List<String> = emptyList(),
     val maxAddedClasses: Int = 0,
+    /** Java packages that new Runtime Extension classes may live in. */
+    val allowedClassPrefixes: List<String> = emptyList(),
 )
 
 data class PatchDescriptor(
@@ -33,6 +35,7 @@ data class CapabilityManifest(
 )
 
 object CapabilityManifestParser {
+    private val PACKAGE_REGEX = Regex("""[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+""")
     private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
 
     fun normalizeSha256Pin(raw: String): String {
@@ -79,6 +82,9 @@ object CapabilityManifestParser {
                 allowedNativeLibraries = capObj.optionalStringList("allowedNativeLibraries"),
                 allowedNetworkHosts = capObj.optionalStringList("allowedNetworkHosts"),
                 maxAddedClasses = maxAdded,
+                allowedClassPrefixes = capObj.optionalStringList("allowedClassPrefixes").onEach {
+                    require(PACKAGE_REGEX.matches(it)) { "Invalid class prefix '$it': expected a Java package name" }
+                },
             )
         } else {
             DeclaredCapabilities()

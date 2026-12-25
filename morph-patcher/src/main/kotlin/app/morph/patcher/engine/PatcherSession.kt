@@ -5,6 +5,8 @@ import app.morph.patcher.api.BytecodeEditor
 import app.morph.patcher.api.Fingerprint
 import app.morph.patcher.api.PatchExecutionContext
 import app.morph.patcher.api.ResourceEditor
+import app.morph.patcher.audit.SecurityAudit
+import app.morph.patcher.audit.SecurityAuditReport
 import app.morph.patcher.apk.TargetApkInspector
 import app.morph.patcher.bundle.BundleSignatureStatus
 import app.morph.patcher.bundle.CapabilityManifest
@@ -51,6 +53,7 @@ data class PatchSessionResult(
     val manifestModified: Boolean,
     val unsignedBundle: Boolean,
     val auditStatus: String,
+    val auditReport: SecurityAuditReport?,
     val logs: List<String>,
     val repackSummary: RepackSummary,
     val sidecarAuditReportPath: Path?,
@@ -71,7 +74,7 @@ class PatchExecutionException(patchId: String, cause: Throwable) :
  * The output path is only written by step 6, so any earlier failure leaves no Patched APK behind.
  */
 class PatcherSession(
-    private val securityAuditGate: SecurityAuditGate,
+    private val securityAuditGate: SecurityAuditGate = SecurityAudit(),
     private val splitApkMerger: SplitApkMerger = SplitApkMerger(),
     private val signingService: ApkSigningService = ApkSigningService(),
 ) {
@@ -172,6 +175,7 @@ class PatcherSession(
                 manifestModified = modifiedManifest != null,
                 unsignedBundle = unsignedBundle,
                 auditStatus = auditMetadata.status,
+                auditReport = auditMetadata.report,
                 logs = logs,
                 repackSummary = signed.repackSummary,
                 sidecarAuditReportPath = signed.sidecarAuditReportPath,
@@ -212,6 +216,10 @@ class PatcherSession(
                 }
             }
             for (name in bundle.manifest.runtimeExtensions.distinct()) {
+                // Anything else, `classes.dex` included, is desktop Patch code and must not reach the device.
+                if (!name.endsWith(RUNTIME_EXTENSION_SUFFIX)) {
+                    throw SecurityException("Runtime Extension '$name' must be a $RUNTIME_EXTENSION_SUFFIX entry")
+                }
                 extensions += RuntimeExtensionPayload(name, read(name))
             }
         }

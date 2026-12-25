@@ -170,6 +170,7 @@ internal class InspectCommand(
         sb.appendLine("  Bundle Name    : ${m.bundleName}")
         sb.appendLine("  Version        : ${m.version}")
         sb.appendLine("  Max Added Cls  : ${m.capabilities.maxAddedClasses}")
+        sb.appendLine("  Class Prefixes : ${if (m.capabilities.allowedClassPrefixes.isEmpty()) "(none)" else m.capabilities.allowedClassPrefixes.joinToString(", ")}")
         sb.appendLine("  Permissions    : ${if (m.capabilities.allowedPermissions.isEmpty()) "(none)" else m.capabilities.allowedPermissions.joinToString(", ")}")
         sb.appendLine("  Exported Comp. : ${if (m.capabilities.allowedExportedComponents.isEmpty()) "(none)" else m.capabilities.allowedExportedComponents.joinToString(", ")}")
         sb.appendLine("  Native Libs    : ${if (m.capabilities.allowedNativeLibraries.isEmpty()) "(none)" else m.capabilities.allowedNativeLibraries.joinToString(", ")}")
@@ -208,7 +209,8 @@ internal class InspectCommand(
             "\"allowedExportedComponents\":${jsonStringArray(cap.allowedExportedComponents)}," +
             "\"allowedNativeLibraries\":${jsonStringArray(cap.allowedNativeLibraries)}," +
             "\"allowedNetworkHosts\":${jsonStringArray(cap.allowedNetworkHosts)}," +
-            "\"maxAddedClasses\":${cap.maxAddedClasses}" +
+            "\"maxAddedClasses\":${cap.maxAddedClasses}," +
+            "\"allowedClassPrefixes\":${jsonStringArray(cap.allowedClassPrefixes)}" +
             "}"
         val manifestJson = "{" +
             "\"schemaVersion\":${m.schemaVersion}," +

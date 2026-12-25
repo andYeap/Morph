@@ -2,6 +2,7 @@ package app.morph.patcher.doctor
 
 import app.morph.nativecore.NativeCore
 import app.morph.nativecore.NativeCoreInfo
+import app.morph.patcher.adb.Adb
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
@@ -178,7 +179,7 @@ class DoctorService {
     }
 
     private fun checkAdb(env: Map<String, String>): DoctorCheck {
-        val adbFile = locateAdb(env)
+        val adbFile = Adb.locate(env)
         return if (adbFile != null) {
             DoctorCheck(
                 id = "adb",
@@ -195,34 +196,6 @@ class DoctorService {
                 summary = "adb not found on PATH (optional for offline patching)",
             )
         }
-    }
-
-    private fun locateAdb(env: Map<String, String>): File? {
-        val executableNames = listOf("adb", "adb.exe")
-        val pathEntries = env["PATH"]
-            ?.split(File.pathSeparatorChar)
-            ?.filter { it.isNotBlank() }
-            .orEmpty()
-
-        for (dir in pathEntries) {
-            for (name in executableNames) {
-                val candidate = File(dir, name)
-                if (candidate.isFile && candidate.canExecute()) {
-                    return candidate.absoluteFile
-                }
-            }
-        }
-
-        val sdkRoots = listOfNotNull(env["ANDROID_HOME"], env["ANDROID_SDK_ROOT"])
-        for (sdkRoot in sdkRoots) {
-            for (name in executableNames) {
-                val candidate = File(sdkRoot, "platform-tools/$name")
-                if (candidate.isFile && candidate.canExecute()) {
-                    return candidate.absoluteFile
-                }
-            }
-        }
-        return null
     }
 
     private fun checkXdgDirectories(userHome: Path, env: Map<String, String>): DoctorCheck {

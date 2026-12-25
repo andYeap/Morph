@@ -3,7 +3,6 @@ package app.morph.cli
 import app.morph.patcher.engine.PatchSessionRequest
 import app.morph.patcher.engine.PatchSessionResult
 import app.morph.patcher.engine.PatcherSession
-import app.morph.patcher.engine.UnauditedGate
 import app.morph.patcher.keyring.TrustedKeyringStore
 import app.morph.patcher.keystore.DeviceKeystoreVault
 import java.io.InputStream
@@ -105,7 +104,7 @@ internal class PatchCommand(
             passphrase.fill('\u0000')
         }
 
-        val result = PatcherSession(securityAuditGate = UnauditedGate).execute(
+        return PatcherSession().execute(
             PatchSessionRequest(
                 targetApkPath = options.target!!,
                 bundlePath = options.bundle!!,
@@ -117,13 +116,6 @@ internal class PatchCommand(
                 auditSidecarOutput = options.auditReport ?: output.resolveSibling("${output.fileName}.audit.json"),
             )
         )
-        if (result.auditStatus == UnauditedGate.STATUS) {
-            err.println(
-                "WARNING: The Security Audit gate is not available in this build. The Patched APK is signed " +
-                    "but marked ${UnauditedGate.STATUS}, and `morph-cli verify` will report it as invalid."
-            )
-        }
-        return result
     }
 
     private fun formatText(r: PatchSessionResult): String = buildString {
@@ -144,6 +136,7 @@ internal class PatchCommand(
         appendLine("Replaced classes : ${r.dexChanges.replacedClasses.size}")
         appendLine("Added classes    : ${r.dexChanges.addedClasses.size}")
         appendLine(".so aligned 16K  : ${r.repackSummary.soAlignedCount}")
+        for (line in r.auditReport?.summaryLines().orEmpty()) appendLine(printable(line))
         for (line in r.logs) appendLine("  [patch] ${printable(line)}")
     }
 
@@ -159,6 +152,7 @@ internal class PatchCommand(
             "\"mergedSplitCount\":${r.mergedSplitCount}," +
             "\"unsigned\":${r.unsignedBundle}," +
             "\"auditStatus\":${string(r.auditStatus)}," +
+            "\"audit\":${r.auditReport?.toJson() ?: "null"}," +
             "\"auditReport\":${r.sidecarAuditReportPath?.let { string(it.toString()) } ?: "null"}," +
             "\"appliedPatches\":${array(r.appliedPatches)}," +
             "\"runtimeExtensions\":${array(r.runtimeExtensionsMerged)}," +

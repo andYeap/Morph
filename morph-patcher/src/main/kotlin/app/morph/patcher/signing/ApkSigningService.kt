@@ -2,6 +2,10 @@ package app.morph.patcher.signing
 
 import app.morph.nativecore.NativeCore
 import app.morph.nativecore.RepackSummary
+import app.morph.patcher.audit.SecurityAuditReport
+import app.morph.patcher.audit.jsonString
+import app.morph.patcher.bundle.JsonValue
+import app.morph.patcher.bundle.SimpleJson
 import app.morph.patcher.keyring.TrustedKeyringStore
 import app.morph.patcher.keystore.DecryptedKeyMaterial
 import app.morph.patcher.keystore.PublicTestKeyGuard
@@ -29,20 +33,24 @@ data class SecurityAuditMetadata(
     val signerCertificateSha256: String? = null,
     val apkSha256: String? = null,
     val generatedAt: String = Instant.now().toString(),
+    val report: SecurityAuditReport? = null,
 ) {
     fun toJson(): String = buildString {
         append("{")
         append("\"schemaVersion\":$schemaVersion,")
-        append("\"status\":\"${escapeJson(status)}\",")
-        append("\"targetPackage\":\"${escapeJson(targetPackage)}\",")
+        append("\"status\":${jsonString(status)},")
+        append("\"targetPackage\":${jsonString(targetPackage)},")
         append("\"unsigned\":$unsignedBundle,")
         if (signerCertificateSha256 != null) {
-            append("\"signerCertificateSha256\":\"${escapeJson(signerCertificateSha256)}\",")
+            append("\"signerCertificateSha256\":${jsonString(signerCertificateSha256)},")
         }
         if (apkSha256 != null) {
-            append("\"apkSha256\":\"${escapeJson(apkSha256)}\",")
+            append("\"apkSha256\":${jsonString(apkSha256)},")
         }
-        append("\"generatedAt\":\"${escapeJson(generatedAt)}\"")
+        if (report != null) {
+            append("\"report\":${report.toJson()},")
+        }
+        append("\"generatedAt\":${jsonString(generatedAt)}")
         append("}")
     }
 
@@ -50,102 +58,28 @@ data class SecurityAuditMetadata(
         const val EMBEDDED_ENTRY_NAME: String = "META-INF/morph-audit.json"
 
         fun parseJson(json: String): SecurityAuditMetadata {
-            val schemaVersion = extractInt(json, "schemaVersion")
-            val status = extractString(json, "status")
-            val targetPackage = extractString(json, "targetPackage")
-            val unsignedBundle = extractBoolean(json, "unsigned")
-            val signerCert = extractOptionalString(json, "signerCertificateSha256")
-            val apkSha256 = extractOptionalString(json, "apkSha256")
-            val generatedAt = extractString(json, "generatedAt")
+            val root = SimpleJson.parse(json) as? JsonValue.Obj
+                ?: throw IllegalArgumentException("Malformed Security Audit JSON: not an object")
+            fun missing(kind: String, field: String): Nothing =
+                throw IllegalArgumentException("Malformed Security Audit JSON: missing $kind field '$field'")
+            fun optionalString(field: String): String? = root.entries[field]?.let {
+                (it as? JsonValue.Str)?.value ?: missing("string", field)
+            }
+            fun string(field: String) = optionalString(field) ?: missing("string", field)
             return SecurityAuditMetadata(
-                schemaVersion = schemaVersion,
-                status = status,
-                targetPackage = targetPackage,
-                unsignedBundle = unsignedBundle,
-                signerCertificateSha256 = signerCert,
-                apkSha256 = apkSha256,
-                generatedAt = generatedAt,
+                schemaVersion = (root.entries["schemaVersion"] as? JsonValue.Num)?.asInt()
+                    ?: missing("integer", "schemaVersion"),
+                status = string("status"),
+                targetPackage = string("targetPackage"),
+                unsignedBundle = (root.entries["unsigned"] as? JsonValue.Bool)?.value
+                    ?: missing("boolean", "unsigned"),
+                signerCertificateSha256 = optionalString("signerCertificateSha256"),
+                apkSha256 = optionalString("apkSha256"),
+                generatedAt = string("generatedAt"),
+                report = root.entries["report"]?.let {
+                    SecurityAuditReport.fromJson(it as? JsonValue.Obj ?: missing("object", "report"))
+                },
             )
-        }
-
-        private fun extractInt(json: String, field: String): Int {
-            val match = Regex(""""${Regex.escape(field)}"\s*:\s*(\d+)""").find(json)
-                ?: throw IllegalArgumentException("Malformed Security Audit JSON: missing integer field '$field'")
-            return match.groupValues[1].toInt()
-        }
-
-        private fun extractBoolean(json: String, field: String): Boolean {
-            val match = Regex(""""${Regex.escape(field)}"\s*:\s*(true|false)""").find(json)
-                ?: throw IllegalArgumentException("Malformed Security Audit JSON: missing boolean field '$field'")
-            return match.groupValues[1].toBooleanStrict()
-        }
-
-        private fun extractString(json: String, field: String): String {
-            return extractOptionalString(json, field)
-                ?: throw IllegalArgumentException("Malformed Security Audit JSON: missing string field '$field'")
-        }
-
-        private fun extractOptionalString(json: String, field: String): String? {
-            val keyMatch = Regex(""""${Regex.escape(field)}"\s*:\s*"""").find(json)
-                ?: return null
-            val sb = StringBuilder()
-            var i = keyMatch.range.last + 1
-            while (i < json.length) {
-                val ch = json[i]
-                if (ch == '\\' && i + 1 < json.length) {
-                    when (val next = json[i + 1]) {
-                        '\\' -> sb.append('\\')
-                        '"' -> sb.append('"')
-                        'n' -> sb.append('\n')
-                        'r' -> sb.append('\r')
-                        't' -> sb.append('\t')
-                        else -> sb.append(next)
-                    }
-                    i += 2
-                } else if (ch == '"') {
-                    return sb.toString()
-                } else {
-                    sb.append(ch)
-                    i++
-                }
-            }
-            return sb.toString()
-        }
-
-        private fun escapeJson(value: String): String = buildString(value.length) {
-            for (ch in value) {
-                when (ch) {
-                    '\\' -> append("\\\\")
-                    '"' -> append("\\\"")
-                    '\n' -> append("\\n")
-                    '\r' -> append("\\r")
-                    '\t' -> append("\\t")
-                    else -> append(ch)
-                }
-            }
-        }
-
-        private fun unescapeJson(value: String): String {
-            val sb = StringBuilder(value.length)
-            var i = 0
-            while (i < value.length) {
-                val ch = value[i]
-                if (ch == '\\' && i + 1 < value.length) {
-                    when (val next = value[i + 1]) {
-                        '\\' -> sb.append('\\')
-                        '"' -> sb.append('"')
-                        'n' -> sb.append('\n')
-                        'r' -> sb.append('\r')
-                        't' -> sb.append('\t')
-                        else -> sb.append(next)
-                    }
-                    i += 2
-                } else {
-                    sb.append(ch)
-                    i++
-                }
-            }
-            return sb.toString()
         }
     }
 }

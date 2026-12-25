@@ -37,18 +37,5 @@ fun interface SecurityAuditGate {
     fun audit(candidate: PatchedApkCandidate): SecurityAuditVerdict
 }
 
-/**
- * Placeholder until the real Security Audit lands (#7). It lets the candidate through but records
- * [STATUS] instead of `PASSED`, so `morph-cli verify` refuses the result as unaudited.
- */
-object UnauditedGate : SecurityAuditGate {
-    const val STATUS: String = "NOT_AUDITED"
-
-    override fun audit(candidate: PatchedApkCandidate): SecurityAuditVerdict =
-        SecurityAuditVerdict.Approved(
-            SecurityAuditMetadata(status = STATUS, targetPackage = candidate.targetPackage)
-        )
-}
-
 class SecurityAuditRejectedException(val findings: List<String>) :
     SecurityException("Security Audit rejected the Patched APK candidate: ${findings.joinToString("; ")}")
