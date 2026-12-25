@@ -347,7 +347,9 @@ pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeSignPatc
 }
 
 #[no_mangle]
-pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeVerifyPatchBundle<'local>(
+pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeVerifyPatchBundle<
+    'local,
+>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     path: JString<'local>,
@@ -421,13 +423,20 @@ pub extern "system" fn Java_app_morph_nativecore_NativeCoreBridge_nativeStripDex
             return std::ptr::null_mut();
         }
     };
-    let Some(desc_str) = read_jstring(&mut env, &descriptors_newline) else {
-        return std::ptr::null_mut();
+    // GetStringUTFChars mengembalikan MUTF-8, encoding yang sama dengan string_data_item DEX.
+    let descriptors: Vec<u8> = match env.get_string(&descriptors_newline) {
+        Ok(s) => s.to_bytes().to_vec(),
+        Err(e) => {
+            throw_java_exception(
+                &mut env,
+                "java/lang/IllegalArgumentException",
+                &e.to_string(),
+            );
+            return std::ptr::null_mut();
+        }
     };
-
-    let targets: HashSet<&str> = desc_str
-        .lines()
-        .map(str::trim)
+    let targets: HashSet<&[u8]> = descriptors
+        .split(|&b| b == b'\n')
         .filter(|line| !line.is_empty())
         .collect();
 

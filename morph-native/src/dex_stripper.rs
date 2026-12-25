@@ -6,6 +6,7 @@ const DEX_ENDIAN_CONSTANT: u32 = 0x1234_5678;
 const CLASS_DEF_ITEM_SIZE: usize = 32;
 const MAP_ITEM_SIZE: usize = 12;
 const TYPE_CLASS_DEF_ITEM: u16 = 0x0006;
+const TYPE_HIDDENAPI_CLASS_DATA_ITEM: u16 = 0xF000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DexStripError {
@@ -38,7 +39,7 @@ pub struct DexStripStats {
 /// updates `map_list` (`TYPE_CLASS_DEF_ITEM`), and recomputes the SHA-1 signature and Adler-32 checksum.
 pub fn strip_dex_classes_in_place(
     dex: &mut [u8],
-    descriptors_to_strip: &HashSet<&str>,
+    descriptors_to_strip: &HashSet<&[u8]>,
 ) -> Result<DexStripStats, DexStripError> {
     if dex.len() < DEX_HEADER_SIZE {
         return Err(DexStripError::InvalidHeader(format!(
@@ -121,6 +122,13 @@ pub fn strip_dex_classes_in_place(
         keep_flags.push(!descriptors_to_strip.contains(descriptor));
     }
 
+    // Validate map_list before the first write so a rejected DEX is left untouched.
+    let map_entry = if keep_flags.contains(&false) {
+        Some(locate_class_def_map_entry(dex, map_off)?)
+    } else {
+        None
+    };
+
     // Second pass: compact kept class_def_items in-place.
     let mut kept_count: usize = 0;
     for (i, &keep) in keep_flags.iter().enumerate() {
@@ -145,8 +153,8 @@ pub fn strip_dex_classes_in_place(
             write_u32_le(dex, 100, 0);
         }
 
-        if map_off != 0 {
-            update_map_list_class_defs(dex, map_off, kept_count as u32)?;
+        if let Some(entry) = map_entry {
+            update_map_list_class_defs(dex, &entry, kept_count as u32);
         }
     }
 
@@ -166,10 +174,7 @@ fn validate_dex_magic(magic: &[u8]) -> Result<(), DexStripError> {
         ));
     }
     let version = &magic[4..7];
-    if !matches!(
-        version,
-        b"035" | b"036" | b"037" | b"038" | b"039" | b"040"
-    ) {
+    if !matches!(version, b"035" | b"036" | b"037" | b"038" | b"039" | b"040") {
         return Err(DexStripError::InvalidHeader(format!(
             "unsupported DEX version {:?} (supported: 035..040)",
             String::from_utf8_lossy(version)
@@ -207,7 +212,7 @@ fn check_table_bounds(
     Ok(())
 }
 
-fn read_dex_string(dex: &[u8], offset: usize) -> Result<&str, DexStripError> {
+fn read_dex_string(dex: &[u8], offset: usize) -> Result<&[u8], DexStripError> {
     if offset >= dex.len() {
         return Err(DexStripError::OutOfBounds(format!(
             "string_data_off 0x{offset:x} out of bounds"
@@ -245,61 +250,67 @@ fn read_dex_string(dex: &[u8], offset: usize) -> Result<&str, DexStripError> {
         ));
     }
 
-    std::str::from_utf8(&dex[str_start..pos])
-        .map_err(|e| DexStripError::InvalidFormat(format!("invalid descriptor string: {e}")))
+    // Nama kelas DEX memakai MUTF-8, jadi bandingkan byte mentah dan jangan paksa ke UTF-8.
+    Ok(&dex[str_start..pos])
 }
 
-fn update_map_list_class_defs(
-    dex: &mut [u8],
+struct ClassDefMapEntry {
     map_off: usize,
-    new_class_defs_size: u32,
-) -> Result<(), DexStripError> {
-    if map_off < DEX_HEADER_SIZE || map_off + 4 > dex.len() {
+    map_size: usize,
+    item_off: usize,
+    items_end: usize,
+}
+
+fn locate_class_def_map_entry(
+    dex: &[u8],
+    map_off: usize,
+) -> Result<ClassDefMapEntry, DexStripError> {
+    if map_off < DEX_HEADER_SIZE {
         return Err(DexStripError::OutOfBounds(format!(
-            "map_off 0x{map_off:x} out of bounds"
+            "map_off 0x{map_off:x} overlaps DEX header"
         )));
     }
     let map_size = read_u32_le(dex, map_off)? as usize;
-    let items_start = map_off + 4;
-    let items_bytes = map_size
-        .checked_mul(MAP_ITEM_SIZE)
-        .ok_or_else(|| DexStripError::OutOfBounds("map_list size overflow".to_string()))?;
-    let items_end = items_start
-        .checked_add(items_bytes)
-        .ok_or_else(|| DexStripError::OutOfBounds("map_list end overflow".to_string()))?;
-    if items_end > dex.len() {
-        return Err(DexStripError::OutOfBounds(format!(
-            "map_list [0x{items_start:x}..0x{items_end:x}] exceeds buffer length 0x{:x}",
-            dex.len()
-        )));
-    }
+    check_table_bounds(dex.len(), map_off + 4, map_size, MAP_ITEM_SIZE, "map_list")?;
 
-    let mut found_index: Option<usize> = None;
+    let mut class_def_item_off = None;
     for i in 0..map_size {
-        let item_off = items_start + i * MAP_ITEM_SIZE;
-        let item_type = read_u16_le(dex, item_off)?;
-        if item_type == TYPE_CLASS_DEF_ITEM {
-            found_index = Some(i);
-            break;
-        }
-    }
-
-    if let Some(idx) = found_index {
-        let item_off = items_start + idx * MAP_ITEM_SIZE;
-        if new_class_defs_size > 0 {
-            write_u32_le(dex, item_off + 4, new_class_defs_size);
-        } else {
-            // Remove TYPE_CLASS_DEF_ITEM from map_list since class_defs_size == 0.
-            let next_off = item_off + MAP_ITEM_SIZE;
-            if next_off < items_end {
-                dex.copy_within(next_off..items_end, item_off);
+        let item_off = map_off + 4 + i * MAP_ITEM_SIZE;
+        match read_u16_le(dex, item_off)? {
+            TYPE_CLASS_DEF_ITEM => class_def_item_off = Some(item_off),
+            // hiddenapi_class_data_item is indexed by class_def position, so compaction
+            // would silently attach the flags to the wrong classes.
+            TYPE_HIDDENAPI_CLASS_DATA_ITEM => {
+                return Err(DexStripError::InvalidFormat(
+                    "hiddenapi_class_data_item is not supported".to_string(),
+                ))
             }
-            dex[items_end - MAP_ITEM_SIZE..items_end].fill(0);
-            write_u32_le(dex, map_off, (map_size - 1) as u32);
+            _ => {}
         }
     }
 
-    Ok(())
+    Ok(ClassDefMapEntry {
+        map_off,
+        map_size,
+        item_off: class_def_item_off.ok_or_else(|| {
+            DexStripError::InvalidFormat("map_list has no class_def_item section".to_string())
+        })?,
+        items_end: map_off + 4 + map_size * MAP_ITEM_SIZE,
+    })
+}
+
+fn update_map_list_class_defs(dex: &mut [u8], entry: &ClassDefMapEntry, new_size: u32) {
+    if new_size > 0 {
+        write_u32_le(dex, entry.item_off + 4, new_size);
+        return;
+    }
+    // An empty section must not be listed at all.
+    dex.copy_within(
+        entry.item_off + MAP_ITEM_SIZE..entry.items_end,
+        entry.item_off,
+    );
+    dex[entry.items_end - MAP_ITEM_SIZE..entry.items_end].fill(0);
+    write_u32_le(dex, entry.map_off, (entry.map_size - 1) as u32);
 }
 
 fn read_u16_le(buf: &[u8], offset: usize) -> Result<u16, DexStripError> {
@@ -444,6 +455,10 @@ fn sha1_compress(
 mod tests {
     use super::*;
 
+    fn targets<'a>(descriptors: &[&'a str]) -> HashSet<&'a [u8]> {
+        descriptors.iter().map(|d| d.as_bytes()).collect()
+    }
+
     fn build_synthetic_dex(version: &[u8; 3], descriptors: &[&str]) -> Vec<u8> {
         let n = descriptors.len();
         let string_ids_off = DEX_HEADER_SIZE;
@@ -546,8 +561,8 @@ mod tests {
         let original_sha1 = dex[12..32].to_vec();
         let original_adler = read_u32_le(&dex, 8).unwrap();
 
-        let targets: HashSet<&str> = ["Lcom/example/StripMe;"].into_iter().collect();
-        let stats = strip_dex_classes_in_place(&mut dex, &targets).expect("strip should succeed");
+        let stats = strip_dex_classes_in_place(&mut dex, &targets(&["Lcom/example/StripMe;"]))
+            .expect("strip should succeed");
 
         assert_eq!(stats.original_class_count, 3);
         assert_eq!(stats.stripped_class_count, 1);
@@ -563,8 +578,8 @@ mod tests {
             2
         );
         // Trailing freed slot must be zeroed.
-        assert!(dex[class_defs_off + 2 * CLASS_DEF_ITEM_SIZE
-            ..class_defs_off + 3 * CLASS_DEF_ITEM_SIZE]
+        assert!(dex
+            [class_defs_off + 2 * CLASS_DEF_ITEM_SIZE..class_defs_off + 3 * CLASS_DEF_ITEM_SIZE]
             .iter()
             .all(|&b| b == 0));
 
@@ -590,8 +605,8 @@ mod tests {
     #[test]
     fn strips_all_classes_and_removes_class_def_entry_from_map_list() {
         let mut dex = build_synthetic_dex(b"040", &["Lcom/example/OnlyClass;"]);
-        let targets: HashSet<&str> = ["Lcom/example/OnlyClass;"].into_iter().collect();
-        let stats = strip_dex_classes_in_place(&mut dex, &targets).unwrap();
+        let stats =
+            strip_dex_classes_in_place(&mut dex, &targets(&["Lcom/example/OnlyClass;"])).unwrap();
 
         assert_eq!(stats.stripped_class_count, 1);
         assert_eq!(stats.remaining_class_count, 0);
@@ -605,6 +620,37 @@ mod tests {
             let item_off = map_off + 4 + i * MAP_ITEM_SIZE;
             assert_ne!(read_u16_le(&dex, item_off).unwrap(), TYPE_CLASS_DEF_ITEM);
         }
+    }
+
+    #[test]
+    fn strips_target_in_dex_whose_class_names_are_mutf8_but_not_utf8() {
+        // MUTF-8 menulis U+1F600 sebagai pasangan surrogate 3 byte, dan itu bukan UTF-8 yang sah.
+        let mut dex = build_synthetic_dex(b"035", &["Lzz/ABCDEF;", "Lcom/example/StripMe;"]);
+        let pos = dex.windows(6).position(|w| w == b"ABCDEF").unwrap();
+        dex[pos..pos + 6].copy_from_slice(&[0xED, 0xA0, 0xBD, 0xED, 0xB8, 0x80]);
+
+        let obfuscated: &[u8] = b"Lzz/\xED\xA0\xBD\xED\xB8\x80;";
+        let mut both = dex.clone();
+        let stats = strip_dex_classes_in_place(&mut dex, &targets(&["Lcom/example/StripMe;"]))
+            .expect("descriptor MUTF-8 kelas lain tidak boleh menggagalkan pemangkasan");
+        assert_eq!(stats.remaining_class_count, 1);
+
+        let only_obfuscated: HashSet<&[u8]> = [obfuscated].into_iter().collect();
+        let stats = strip_dex_classes_in_place(&mut both, &only_obfuscated).unwrap();
+        assert_eq!(stats.stripped_class_count, 1);
+    }
+
+    #[test]
+    fn rejects_dex_whose_map_list_has_no_class_def_section_without_touching_buffer() {
+        let mut dex = build_synthetic_dex(b"035", &["La/A;", "La/B;"]);
+        let map_off = read_u32_le(&dex, 52).unwrap() as usize;
+        dex[map_off + 4 + 3 * MAP_ITEM_SIZE] = 0x05;
+        let before = dex.clone();
+        assert!(matches!(
+            strip_dex_classes_in_place(&mut dex, &targets(&["La/A;"])),
+            Err(DexStripError::InvalidFormat(_))
+        ));
+        assert_eq!(dex, before);
     }
 
     #[test]
