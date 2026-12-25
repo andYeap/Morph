@@ -4,6 +4,7 @@ import app.morph.patcher.bundle.CapabilityManifestParser
 import app.morph.patcher.keyring.TrustedKeyringStore
 import com.android.apksig.ApkVerifier
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.zip.ZipFile
@@ -28,6 +29,8 @@ data class TargetApkInspectionReport(
 )
 
 object TargetApkInspector {
+    private const val MIN_CHECKED_SDK: Int = 21
+    private const val FIRST_V2_SDK: Int = 24
     private const val MAX_MANIFEST_BYTES: Int = 4 * 1024 * 1024
 
     fun inspect(apkPath: Path): TargetApkInspectionReport {
@@ -37,29 +40,6 @@ object TargetApkInspector {
         }
 
         val apkFile = normalized.toFile()
-        val verifyResult = ApkVerifier.Builder(apkFile)
-            .setMinCheckedPlatformVersion(21)
-            .build()
-            .verify()
-
-        val schemes = buildList {
-            if (verifyResult.isVerifiedUsingV1Scheme) add("v1")
-            if (verifyResult.isVerifiedUsingV2Scheme) add("v2")
-            if (verifyResult.isVerifiedUsingV3Scheme) add("v3")
-            if (verifyResult.isVerifiedUsingV31Scheme) add("v3.1")
-        }
-
-        val certs = verifyResult.signerCertificates.map { cert ->
-            ApkSignerCertInfo(
-                subjectDn = cert.subjectX500Principal.name,
-                issuerDn = cert.issuerX500Principal.name,
-                sha256Hex = TrustedKeyringStore.sha256Hex(cert.encoded),
-                serialNumberHex = cert.serialNumber.toString(16),
-            )
-        }
-
-        val errors = verifyResult.allErrors.map { it.toString() }
-
         var manifestInfo = ApkManifestInfo()
         val abis = LinkedHashSet<String>()
 
@@ -84,6 +64,30 @@ object TargetApkInspector {
             }
         }
 
+        // Apps with minSdkVersion 24+ may omit the v1 scheme, which only older platforms need.
+        val declaredMinSdk = manifestInfo.minSdkVersion ?: 0
+        val verifyResult = verifySignature(apkFile, MIN_CHECKED_SDK).let { result ->
+            if (!result.isVerified && declaredMinSdk >= FIRST_V2_SDK) verifySignature(apkFile, declaredMinSdk) else result
+        }
+
+        val schemes = buildList {
+            if (verifyResult.isVerifiedUsingV1Scheme) add("v1")
+            if (verifyResult.isVerifiedUsingV2Scheme) add("v2")
+            if (verifyResult.isVerifiedUsingV3Scheme) add("v3")
+            if (verifyResult.isVerifiedUsingV31Scheme) add("v3.1")
+        }
+
+        val certs = verifyResult.signerCertificates.map { cert ->
+            ApkSignerCertInfo(
+                subjectDn = cert.subjectX500Principal.name,
+                issuerDn = cert.issuerX500Principal.name,
+                sha256Hex = TrustedKeyringStore.sha256Hex(cert.encoded),
+                serialNumberHex = cert.serialNumber.toString(16),
+            )
+        }
+
+        val errors = verifyResult.allErrors.map { it.toString() }
+
         return TargetApkInspectionReport(
             apkPath = normalized,
             manifest = manifestInfo,
@@ -94,6 +98,9 @@ object TargetApkInspector {
             verificationErrors = errors,
         )
     }
+
+    private fun verifySignature(apkFile: File, minCheckedSdk: Int): ApkVerifier.Result =
+        ApkVerifier.Builder(apkFile).setMinCheckedPlatformVersion(minCheckedSdk).build().verify()
 
     /**
      * Validates that the Target APK has a cryptographically verified signature whose certificate

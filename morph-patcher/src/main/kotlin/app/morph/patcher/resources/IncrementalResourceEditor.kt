@@ -3,9 +3,9 @@ package app.morph.patcher.resources
 import app.morph.patcher.api.ResourceEditor
 import com.reandroid.arsc.chunk.TableBlock
 import com.reandroid.arsc.chunk.xml.AndroidManifestBlock
-import com.reandroid.arsc.value.ValueType
+import com.reandroid.arsc.chunk.xml.ResXmlElement
+import com.reandroid.arsc.model.ResourceEntry
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.nio.file.Path
 import java.util.zip.ZipFile
 
@@ -18,6 +18,11 @@ import java.util.zip.ZipFile
 class IncrementalResourceEditor(
     private val apkPath: Path,
 ) : ResourceEditor {
+
+    private companion object {
+        const val ATTR_NAME = 0x01010003
+        const val ATTR_VALUE = 0x01010024
+    }
 
     private var tableLoaded: Boolean = false
     private var tableBlock: TableBlock? = null
@@ -67,68 +72,37 @@ class IncrementalResourceEditor(
         return manifestBlock
     }
 
-    override fun resolveResourceId(typeName: String, entryName: String): Int? {
-        val table = ensureTableLoaded() ?: return null
-        val packages = table.listPackages()
-        for (pkg in packages) {
-            val specTypePair = pkg.getSpecTypePair(typeName) ?: continue
-            val entry = specTypePair.getEntry(entryName) ?: continue
-            return entry.resourceId
+    private fun findResource(typeName: String, entryName: String): ResourceEntry? =
+        ensureTableLoaded()?.listPackages()?.firstNotNullOfOrNull { pkg ->
+            pkg.getResource(typeName, entryName)?.takeIf { it.isDefined }
         }
-        return null
-    }
 
-    override fun getStringResource(entryName: String): String? {
-        val table = ensureTableLoaded() ?: return null
-        for (pkg in table.listPackages()) {
-            val specTypePair = pkg.getSpecTypePair("string") ?: continue
-            val entry = specTypePair.getEntry(entryName) ?: continue
-            if (!entry.isNull) {
-                return entry.valueAsString
-            }
-        }
-        return null
-    }
+    override fun resolveResourceId(typeName: String, entryName: String): Int? =
+        findResource(typeName, entryName)?.resourceId
 
+    override fun getStringResource(entryName: String): String? =
+        findResource("string", entryName)?.any()?.valueAsString
+
+    /** Replaces the value in every configuration so no locale keeps the original text. */
     override fun setStringResource(entryName: String, newValue: String): Boolean {
-        val table = ensureTableLoaded() ?: return false
-        for (pkg in table.listPackages()) {
-            val specTypePair = pkg.getSpecTypePair("string") ?: continue
-            var updated = false
-            val types = specTypePair.listTypeBlocks()
-            for (typeBlock in types) {
-                val entry = typeBlock.getEntry(entryName) ?: continue
-                if (!entry.isNull) {
-                    entry.setValueAsString(newValue)
-                    updated = true
-                }
-            }
-            if (updated) {
-                tableDirty = true
-                return true
-            }
-        }
-        return false
+        val entries = findResource("string", entryName)?.filter { !it.isNull && it.isScalar }.orEmpty()
+        if (entries.isEmpty()) return false
+        entries.forEach { it.setValueAsString(newValue) }
+        tableDirty = true
+        return true
     }
 
     override fun setManifestMetaData(name: String, value: String) {
         val manifest = ensureManifestLoaded()
             ?: throw IllegalStateException("APK is missing AndroidManifest.xml")
-        val appElem = manifest.getOrCreateApplicationElement()
-        val existing = appElem.listElements("meta-data").firstOrNull { elem ->
-            elem.searchAttributeByName("name")?.valueAsString == name
-        }
-        if (existing != null) {
-            val attr = existing.getOrCreateAndroidAttribute("value", 0x01010024)
-            attr.setValueAsString(value)
-        } else {
-            val meta = appElem.newElement("meta-data")
-            val nameAttr = meta.getOrCreateAndroidAttribute("name", 0x01010003)
-            nameAttr.setValueAsString(name)
-            val valAttr = meta.getOrCreateAndroidAttribute("value", 0x01010024)
-            valAttr.valueType = ValueType.STRING
-            valAttr.setValueAsString(value)
-        }
+        val application = manifest.getOrCreateApplicationElement()
+        val metaData = application.getElements("meta-data").asSequence()
+            .map { it as ResXmlElement }
+            .firstOrNull { it.searchAttributeByResourceId(ATTR_NAME)?.valueAsString == name }
+            ?: application.newElement("meta-data").also {
+                it.getOrCreateAndroidAttribute("name", ATTR_NAME).setValueAsString(name)
+            }
+        metaData.getOrCreateAndroidAttribute("value", ATTR_VALUE).setValueAsString(value)
         manifestDirty = true
     }
 
@@ -136,17 +110,13 @@ class IncrementalResourceEditor(
         if (!tableDirty) return null
         val table = tableBlock ?: return null
         table.refresh()
-        val out = ByteArrayOutputStream()
-        table.writeBytes(out)
-        return out.toByteArray()
+        return table.bytes
     }
 
     fun encodeModifiedManifest(): ByteArray? {
         if (!manifestDirty) return null
         val manifest = manifestBlock ?: return null
         manifest.refresh()
-        val out = ByteArrayOutputStream()
-        manifest.writeBytes(out)
-        return out.toByteArray()
+        return manifest.bytes
     }
 }

@@ -17,7 +17,8 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
-internal data class IndexedMethod(
+// Not a data class: candidate sets rely on cheap identity hashing.
+internal class IndexedMethod(
     val dexIndex: Int,
     val classDef: ClassDef,
     val method: Method,
@@ -175,9 +176,11 @@ class DexFingerprintEngine(
         filters: List<InstructionFilter>,
     ): List<Int>? {
         if (filters.isEmpty()) return emptyList()
+        // Remembers dead (instruction, filter) states so stacked SkipUpTo filters stay polynomial.
+        val deadStates = HashSet<Long>()
         for (startIdx in instructions.indices) {
             val matched = ArrayList<Int>(filters.size)
-            if (matchRecursive(instructions, startIdx, filters, 0, matched)) {
+            if (matchRecursive(instructions, startIdx, filters, 0, matched, deadStates)) {
                 return matched
             }
         }
@@ -190,15 +193,18 @@ class DexFingerprintEngine(
         filters: List<InstructionFilter>,
         filterIdx: Int,
         matched: MutableList<Int>,
+        deadStates: MutableSet<Long>,
     ): Boolean {
         if (filterIdx == filters.size) return true
+        val state = instrIdx.toLong() shl 32 or filterIdx.toLong()
+        if (state in deadStates) return false
 
-        return when (val filter = filters[filterIdx]) {
+        val found = when (val filter = filters[filterIdx]) {
             is InstructionFilter.SkipUpTo -> {
                 val maxPossible = minOf(filter.maxInstructions, instructions.size - instrIdx)
                 for (skip in 0..maxPossible) {
                     val savedSize = matched.size
-                    if (matchRecursive(instructions, instrIdx + skip, filters, filterIdx + 1, matched)) {
+                    if (matchRecursive(instructions, instrIdx + skip, filters, filterIdx + 1, matched, deadStates)) {
                         return true
                     }
                     while (matched.size > savedSize) {
@@ -208,17 +214,18 @@ class DexFingerprintEngine(
                 false
             }
             else -> {
-                if (instrIdx >= instructions.size) return false
-                if (!matchesSingleInstruction(instructions[instrIdx], filter)) return false
-                matched.add(instrIdx)
-                if (matchRecursive(instructions, instrIdx + 1, filters, filterIdx + 1, matched)) {
-                    true
+                if (instrIdx < instructions.size && matchesSingleInstruction(instructions[instrIdx], filter)) {
+                    matched.add(instrIdx)
+                    val rest = matchRecursive(instructions, instrIdx + 1, filters, filterIdx + 1, matched, deadStates)
+                    if (!rest) matched.removeAt(matched.lastIndex)
+                    rest
                 } else {
-                    matched.removeAt(matched.lastIndex)
                     false
                 }
             }
         }
+        if (!found) deadStates += state
+        return found
     }
 
     private fun matchesOpcodeName(opcode: com.android.tools.smali.dexlib2.Opcode, expected: String): Boolean {

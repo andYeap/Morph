@@ -15,7 +15,9 @@ import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstructio
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction21c
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction31i
 import com.android.tools.smali.dexlib2.immutable.reference.ImmutableStringReference
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Test
+import java.time.Duration
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -151,6 +153,46 @@ class DexFingerprintEngineTest {
             assertEquals(listOf(4, 6, 7), match.matchedInstructionIndices)
             assertEquals(4, match.instructionStartIndex)
             assertEquals(7, match.instructionEndIndex)
+        }
+    }
+
+    @Test
+    fun class_and_method_structure_must_all_agree() {
+        DexFingerprintEngine(listOf(buildSampleDex())).use { engine ->
+            val base = Fingerprint(
+                superclass = "Ljava/lang/Object;",
+                interfaces = listOf("Ljava/lang/Runnable;"),
+                classAccessFlags = AccessFlags.PUBLIC.value,
+                methodAccessFlags = AccessFlags.PUBLIC.value,
+                literals = listOf(0x7f010001L),
+            )
+            assertEquals("La/b;", engine.findAllMatches(base).single().classDescriptor)
+            assertNull(engine.findMatch(base.copy(superclass = "Landroid/app/Activity;")))
+            assertNull(engine.findMatch(base.copy(interfaces = listOf("Ljava/io/Closeable;"))))
+            assertNull(engine.findMatch(base.copy(classAccessFlags = AccessFlags.FINAL.value)))
+            assertNull(engine.findMatch(base.copy(methodAccessFlags = AccessFlags.STATIC.value)))
+            assertNull(engine.findMatch(base.copy(returnType = "V")))
+            assertNull(engine.findMatch(base.copy(parameters = listOf("I"))))
+            assertNull(engine.findMatch(base.copy(literals = listOf(0x7f010002L))))
+        }
+    }
+
+    @Test
+    fun stacked_skip_filters_without_a_match_finish_quickly() {
+        val nops = List(400) { ImmutableInstruction10x(Opcode.NOP) } + ImmutableInstruction10x(Opcode.RETURN_VOID)
+        val method = ImmutableMethod(
+            "La/d;", "z", emptyList(), "V", AccessFlags.PUBLIC.value, null, null,
+            ImmutableMethodImplementation(1, nops, null, null),
+        )
+        val dex = ImmutableDexFile(
+            Opcodes.forApi(26),
+            listOf(ImmutableClassDef("La/d;", 1, "Ljava/lang/Object;", null, null, null, null, listOf(method))),
+        )
+        val stacked = List(8) { listOf(InstructionFilter.SkipUpTo(40), InstructionFilter.Opcode("nop")) }.flatten()
+        assertTimeoutPreemptively(Duration.ofSeconds(10)) {
+            DexFingerprintEngine(listOf(dex)).use { engine ->
+                assertNull(engine.findMatch(Fingerprint(opcodes = stacked + InstructionFilter.StringConst("absent"))))
+            }
         }
     }
 }

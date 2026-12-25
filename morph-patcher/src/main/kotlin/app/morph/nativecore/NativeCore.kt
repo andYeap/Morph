@@ -226,11 +226,7 @@ object NativeCore {
         explicitLibraryPath: String? = null,
     ): ByteArray {
         ensureLoaded(explicitLibraryPath)
-        val joined = classDescriptors
-            .map(String::trim)
-            .filter(String::isNotEmpty)
-            .joinToString("\n")
-        return NativeCoreBridge.nativeStripDexClasses(dexBytes, joined)
+        return NativeCoreBridge.nativeStripDexClasses(dexBytes, classDescriptors.joinToString("\n"))
     }
 
     private fun parseRepackSummary(json: String): RepackSummary {

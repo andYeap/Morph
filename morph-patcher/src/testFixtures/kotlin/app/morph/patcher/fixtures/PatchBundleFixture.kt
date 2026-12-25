@@ -1,0 +1,73 @@
+package app.morph.patcher.fixtures
+
+import app.morph.patcher.bundle.PatchBundleInspector
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.reflect.KClass
+
+/** Reads compiled classes and their nested classes from the test classpath, keyed by binary name. */
+fun classBytes(vararg classes: KClass<*>): Map<String, ByteArray> {
+    val found = sortedMapOf<String, ByteArray>()
+    for (type in classes) {
+        val location = Path.of(type.java.protectionDomain.codeSource.location.toURI())
+        val stem = type.java.name.replace('.', '/')
+        fun accepts(entry: String) =
+            entry == "$stem.class" || (entry.startsWith("$stem$") && entry.endsWith(".class"))
+        fun add(entry: String, bytes: ByteArray) {
+            found[entry.removeSuffix(".class").replace('/', '.')] = bytes
+        }
+        if (Files.isDirectory(location)) {
+            Files.list(location.resolve(stem).parent).use { files ->
+                files.map { location.relativize(it).joinToString("/") to it }
+                    .filter { accepts(it.first) }
+                    .forEach { add(it.first, Files.readAllBytes(it.second)) }
+            }
+        } else {
+            readZip(location).filterKeys(::accepts).forEach(::add)
+        }
+    }
+    return found
+}
+
+data class PatchBundleSpec(
+    val patchClasses: Map<String, ByteArray>,
+    val patchIds: List<String>,
+    val targetPackage: String? = "com.example.target",
+    val pins: List<String> = emptyList(),
+    val allowedVersions: List<String> = emptyList(),
+    val runtimeExtensions: Map<String, ByteArray> = emptyMap(),
+    val undeclaredEntries: Map<String, ByteArray> = emptyMap(),
+) {
+    fun manifestJson(): String {
+        fun array(items: List<String>) = items.joinToString(",", "[", "]") { "\"$it\"" }
+        val targets = targetPackage?.let {
+            """{"packageName":"$it","allowedVersions":${array(allowedVersions)},"sourceCertificatePins":${array(pins)}}"""
+        }.orEmpty()
+        return """
+            {"schemaVersion":1,"bundleId":"fixture.bundle","version":"1.0.0",
+             "targetPackages":[$targets],
+             "capabilities":{"maxAddedClasses":${runtimeExtensions.size}},
+             "patches":[${patchIds.joinToString(",") { """{"id":"$it"}""" }}],
+             "runtimeExtensions":${array(runtimeExtensions.keys.toList())}}
+        """.trimIndent()
+    }
+
+    /** Writes the `.mrp`; signs it unless [secretSeed] is null. */
+    fun writeTo(output: Path, secretSeed: ByteArray?): Path {
+        Files.createDirectories(output.parent)
+        ZipOutputStream(Files.newOutputStream(output)).use { zip ->
+            fun put(name: String, bytes: ByteArray) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+            put("manifest.json", manifestJson().toByteArray())
+            patchClasses.forEach { (name, bytes) -> put("${name.replace('.', '/')}.class", bytes) }
+            (runtimeExtensions + undeclaredEntries).forEach { (name, bytes) -> put(name, bytes) }
+        }
+        if (secretSeed != null) PatchBundleInspector.signBundle(output, secretSeed)
+        return output
+    }
+}

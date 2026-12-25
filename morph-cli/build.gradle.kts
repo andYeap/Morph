@@ -21,7 +21,7 @@ dependencies {
     testImplementation("com.android.tools.build:apksig:8.8.0")
     testImplementation("io.github.reandroid:ARSCLib:1.4.0")
     testImplementation("com.android.tools.smali:smali-dexlib2:3.0.9")
-    testImplementation("org.ow2.asm:asm:9.7.1")
+    testImplementation(testFixtures(project(":morph-patcher")))
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.11.4")
 }
 

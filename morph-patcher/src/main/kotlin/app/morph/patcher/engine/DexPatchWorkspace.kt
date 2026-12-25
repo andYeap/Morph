@@ -25,8 +25,12 @@ import java.util.zip.ZipFile
 
 data class PatchedDexResult(
     val dexEntries: Map<String, ByteArray>,
-    val strippedOriginalClasses: List<String>,
-    val addedOrModifiedClasses: List<String>,
+    /** Classes that exist in the Target APK and were rewritten by a Patch. */
+    val modifiedClasses: List<String>,
+    /** Classes that exist in the Target APK but now come from a Runtime Extension. */
+    val replacedClasses: List<String>,
+    /** Classes that did not exist in the Target APK. */
+    val addedClasses: List<String>,
 )
 
 /**
@@ -36,13 +40,12 @@ data class PatchedDexResult(
  */
 class DexPatchWorkspace(
     private val originalDexEntries: List<Pair<String, ByteArray>>,
-    private val apiLevel: Int = 26,
 ) : BytecodeEditor {
 
     companion object {
         private val DEX_ENTRY_REGEX = Regex("""^classes(\d*)\.dex$""")
 
-        fun loadFromApk(apkPath: Path, apiLevel: Int = 26): DexPatchWorkspace {
+        fun loadFromApk(apkPath: Path): DexPatchWorkspace {
             val found = mutableListOf<Pair<Int, Pair<String, ByteArray>>>()
             ZipFile(apkPath.toFile()).use { zip ->
                 val entries = zip.entries()
@@ -58,26 +61,28 @@ class DexPatchWorkspace(
                 "Target APK contains no classes*.dex entries: $apkPath"
             }
             found.sortBy { it.first }
-            return DexPatchWorkspace(found.map { it.second }, apiLevel)
+            return DexPatchWorkspace(found.map { it.second })
         }
     }
 
-    private val opcodes: Opcodes = Opcodes.forApi(apiLevel)
-    val dexFiles: List<DexFile> = originalDexEntries.map { (_, bytes) ->
-        DexBackedDexFile.fromInputStream(opcodes, ByteArrayInputStream(bytes))
-    }
+    // Opcodes follow each DEX's own version; forcing one API level would misread newer opcodes.
+    val dexFiles: List<DexFile> = originalDexEntries.map { (name, bytes) -> parseDex(name, bytes) }
 
-    private val classLocationByDescriptor: Map<String, Pair<Int, ClassDef>> = buildMap {
-        dexFiles.forEachIndexed { dexIndex, dexFile ->
-            for (classDef in dexFile.classes) {
-                put(classDef.type, dexIndex to classDef)
-            }
-        }
+    /** Multidex lookup order: the first DEX that defines a class wins on the device. */
+    private val originalClasses: Map<String, ClassDef> = buildMap {
+        for (classDef in dexFiles.flatMap { it.classes }) putIfAbsent(classDef.type, classDef)
     }
 
     private val modifiedClasses = LinkedHashMap<String, ClassDef>()
 
+    private fun parseDex(name: String, bytes: ByteArray): DexBackedDexFile = try {
+        DexBackedDexFile.fromInputStream(null, ByteArrayInputStream(bytes))
+    } catch (e: Exception) {
+        throw IllegalArgumentException("Invalid DEX '$name': ${e.message}", e)
+    }
+
     override fun replaceMethodReturnBoolean(match: FingerprintMatch, returnValue: Boolean) {
+        requireReturnType(match, "Z")
         val instructions = listOf(
             ImmutableInstruction11n(Opcode.CONST_4, 0, if (returnValue) 1 else 0),
             ImmutableInstruction11x(Opcode.RETURN, 0),
@@ -86,6 +91,7 @@ class DexPatchWorkspace(
     }
 
     override fun replaceMethodReturnVoid(match: FingerprintMatch) {
+        requireReturnType(match, "V")
         val instructions = listOf(
             ImmutableInstruction10x(Opcode.RETURN_VOID),
         )
@@ -93,11 +99,18 @@ class DexPatchWorkspace(
     }
 
     override fun replaceMethodReturnString(match: FingerprintMatch, value: String) {
+        requireReturnType(match, "Ljava/lang/String;", "Ljava/lang/CharSequence;", "Ljava/lang/Object;")
         val instructions = listOf(
             ImmutableInstruction21c(Opcode.CONST_STRING, 0, ImmutableStringReference(value)),
             ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0),
         )
         replaceMethodInstructions(match, instructions, registerCount = 1)
+    }
+
+    private fun requireReturnType(match: FingerprintMatch, vararg accepted: String) {
+        require(match.returnType in accepted) {
+            "Method ${match.classDescriptor}->${match.methodName} returns '${match.returnType}', expected ${accepted.joinToString(" or ")}"
+        }
     }
 
     override fun replaceMethodInstructions(
@@ -106,15 +119,19 @@ class DexPatchWorkspace(
         registerCount: Int?,
     ) {
         transformClass(match.classDescriptor) { classDef ->
+            var replaced = false
             val updatedMethods = classDef.methods.map { method ->
                 val params = method.parameterTypes.map { it.toString() }
                 if (method.name == match.methodName &&
                     method.returnType == match.returnType &&
                     params == match.parameterTypes
                 ) {
-                    val existingRegs = method.implementation?.registerCount ?: 1
+                    val implementation = requireNotNull(method.implementation) {
+                        "Method ${match.classDescriptor}->${match.methodName} has no bytecode to replace"
+                    }
+                    replaced = true
                     val paramRegs = computeParameterRegisterCount(method.accessFlags, params)
-                    val regs = maxOf(registerCount ?: existingRegs, paramRegs + 1)
+                    val regs = maxOf(registerCount ?: implementation.registerCount, paramRegs + 1)
                     ImmutableMethod(
                         method.definingClass,
                         method.name,
@@ -128,6 +145,9 @@ class DexPatchWorkspace(
                 } else {
                     method
                 }
+            }
+            require(replaced) {
+                "Method ${match.classDescriptor}->${match.methodName} not found while applying a Patch"
             }
             ImmutableClassDef(
                 classDef.type,
@@ -144,102 +164,94 @@ class DexPatchWorkspace(
 
     override fun transformClass(classDescriptor: String, transformer: (ClassDef) -> ClassDef) {
         val current = modifiedClasses[classDescriptor]
-            ?: classLocationByDescriptor[classDescriptor]?.second
+            ?: originalClasses[classDescriptor]
             ?: throw IllegalArgumentException("Class '$classDescriptor' not found in Target APK DEX files")
         val updated = transformer(current)
+        require(updated.type == classDescriptor) {
+            "Transforming '$classDescriptor' must not rename it to '${updated.type}'; new classes belong in a Runtime Extension"
+        }
         modifiedClasses[classDescriptor] = ImmutableClassDef.of(updated)
     }
 
     /**
-     * Produces the final set of `classes*.dex` entries:
-     * 1. Parses all Runtime Extension (`.mre`) DEX payloads.
-     * 2. Strips modified and `.mre`-overridden class_defs in-place from original DEX buffers via
-     *    [NativeCore.stripDexClasses].
-     * 3. Writes modified classes + `.mre` classes into a clean DEX without duplicate class definitions.
+     * Produces the final set of `classes*.dex` entries. Rewritten classes and Runtime Extension
+     * classes go into new DEX files at the end, and [NativeCore.stripDexClasses] removes their
+     * original `class_defs` in-place so every class is defined exactly once.
      */
-    fun buildPatchedDexEntries(runtimeExtensions: List<Pair<String, ByteArray>>): PatchedDexResult {
-        val mreClasses = LinkedHashMap<String, ClassDef>()
-        for ((extName, extBytes) in runtimeExtensions) {
-            val extDex = try {
-                DexBackedDexFile.fromInputStream(opcodes, ByteArrayInputStream(extBytes))
-            } catch (e: Exception) {
-                throw IllegalArgumentException(
-                    "Invalid Runtime Extension DEX '$extName': ${e.message}",
-                    e,
-                )
-            }
-            for (cls in extDex.classes) {
-                if (mreClasses.containsKey(cls.type)) {
-                    throw IllegalStateException(
-                        "Duplicate class definition '${cls.type}' across Runtime Extensions"
-                    )
-                }
-                mreClasses[cls.type] = ImmutableClassDef.of(cls)
+    fun buildPatchedDexEntries(runtimeExtensions: List<RuntimeExtensionPayload>): PatchedDexResult {
+        val extensionDexFiles = runtimeExtensions.map { parseDex(it.entryName, it.dexBytes) }
+        val overlay = LinkedHashMap<String, ClassDef>(modifiedClasses)
+        for (classDef in extensionDexFiles.flatMap { it.classes }) {
+            check(overlay.put(classDef.type, classDef) == null) {
+                "Runtime Extension class '${classDef.type}' collides with a class from a Patch or another Runtime Extension"
             }
         }
+        val extensionClasses = overlay.keys - modifiedClasses.keys
 
-        // Combined overlay classes: modified original classes + Runtime Extension classes
-        // (if a Patch explicitly modified a class, keep the Patch's version; otherwise take .mre)
-        val overlayClasses = LinkedHashMap<String, ClassDef>()
-        overlayClasses.putAll(mreClasses)
-        overlayClasses.putAll(modifiedClasses)
-
-        if (overlayClasses.isEmpty()) {
-            return PatchedDexResult(
-                dexEntries = originalDexEntries.toMap(),
-                strippedOriginalClasses = emptyList(),
-                addedOrModifiedClasses = emptyList(),
-            )
-        }
-
-        // Determine which original classes need to be stripped in-place per DEX
-        val toStripPerDex = HashMap<Int, MutableSet<String>>()
-        val allStripped = mutableListOf<String>()
-        for (descriptor in overlayClasses.keys) {
-            val loc = classLocationByDescriptor[descriptor]
-            if (loc != null) {
-                toStripPerDex.computeIfAbsent(loc.first) { LinkedHashSet() }.add(descriptor)
-                allStripped += descriptor
+        val finalDexFiles = mutableListOf<ByteArray>()
+        for ((index, entry) in originalDexEntries.withIndex()) {
+            val dexClasses = dexFiles[index].classes.map { it.type }
+            val toStrip = dexClasses.filter { it in overlay }
+            when {
+                toStrip.isEmpty() -> finalDexFiles += entry.second
+                toStrip.size < dexClasses.size -> finalDexFiles += NativeCore.stripDexClasses(entry.second, toStrip)
+                // A DEX that loses every class is dropped, so later entries move up without a gap.
             }
         }
-
-        val finalDexList = mutableListOf<ByteArray>()
-        for ((dexIdx, pair) in originalDexEntries.withIndex()) {
-            val origBytes = pair.second
-            val stripSet = toStripPerDex[dexIdx]
-            if (stripSet.isNullOrEmpty()) {
-                finalDexList += origBytes
-            } else {
-                val strippedBytes = NativeCore.stripDexClasses(origBytes, stripSet)
-                // Check how many classes remain in the stripped DEX
-                val parsed = DexBackedDexFile.fromInputStream(opcodes, ByteArrayInputStream(strippedBytes))
-                if (parsed.classes.isNotEmpty()) {
-                    finalDexList += strippedBytes
-                }
-            }
+        if (overlay.isNotEmpty()) {
+            val newestApi = (dexFiles + extensionDexFiles).maxOf { it.opcodes.api }
+            finalDexFiles += writeOverlayDexFiles(overlay.values, Opcodes.forApi(newestApi))
         }
 
-        // Write overlay (modified + .mre) classes into a new DEX via DexPool
-        val pool = DexPool(opcodes)
-        for (cls in overlayClasses.values) {
-            pool.internClass(cls)
+        val dexEntries = finalDexFiles.withIndex().associateTo(LinkedHashMap()) { (index, bytes) ->
+            (if (index == 0) "classes.dex" else "classes${index + 1}.dex") to bytes
         }
-        val dataStore = MemoryDataStore()
-        pool.writeTo(dataStore)
-        val overlayDexBytes = dataStore.data.copyOf(dataStore.size)
-        finalDexList += overlayDexBytes
-
-        val resultEntries = LinkedHashMap<String, ByteArray>()
-        finalDexList.forEachIndexed { idx, bytes ->
-            val name = if (idx == 0) "classes.dex" else "classes${idx + 1}.dex"
-            resultEntries[name] = bytes
-        }
+        verifyOverlayIsUnique(dexEntries, overlay.keys)
 
         return PatchedDexResult(
-            dexEntries = resultEntries,
-            strippedOriginalClasses = allStripped.sorted(),
-            addedOrModifiedClasses = overlayClasses.keys.sorted(),
+            dexEntries = dexEntries,
+            modifiedClasses = modifiedClasses.keys.sorted(),
+            replacedClasses = extensionClasses.filter { it in originalClasses }.sorted(),
+            addedClasses = extensionClasses.filter { it !in originalClasses }.sorted(),
         )
+    }
+
+    /** Splits the overlay whenever one DEX would exceed the 64K reference limit. */
+    private fun writeOverlayDexFiles(classes: Collection<ClassDef>, opcodes: Opcodes): List<ByteArray> {
+        val written = mutableListOf<ByteArray>()
+        var pool = DexPool(opcodes)
+        var poolIsEmpty = true
+        fun flush() {
+            val store = MemoryDataStore()
+            pool.writeTo(store)
+            written += store.data.copyOf(store.size)
+        }
+        for (classDef in classes) {
+            pool.mark()
+            pool.internClass(classDef)
+            if (pool.hasOverflowed()) {
+                check(!poolIsEmpty) { "Class '${classDef.type}' alone exceeds the DEX reference limit" }
+                pool.reset()
+                flush()
+                pool = DexPool(opcodes)
+                pool.internClass(classDef)
+            }
+            poolIsEmpty = false
+        }
+        flush()
+        return written
+    }
+
+    private fun verifyOverlayIsUnique(dexEntries: Map<String, ByteArray>, overlay: Set<String>) {
+        val seen = HashSet<String>()
+        for ((name, bytes) in dexEntries) {
+            for (classDef in parseDex(name, bytes).classes) {
+                check(classDef.type !in overlay || seen.add(classDef.type)) {
+                    "Class '${classDef.type}' is still defined more than once after DEX stripping"
+                }
+            }
+        }
+        check(seen == overlay) { "Patched DEX files are missing classes: ${overlay - seen}" }
     }
 
     private fun computeParameterRegisterCount(accessFlags: Int, params: List<String>): Int {
